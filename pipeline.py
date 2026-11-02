@@ -1,11 +1,12 @@
 """Live mode: browser mic -> transcribe-live -> flash-lite -> flash-lite-tts -> browser speaker.
 
 Protocol on WS /live
-  browser -> server : binary = PCM16 mono 16 kHz chunks (~100 ms)
-                      text   = {"type": "mute"} | {"type": "unmute"}
+  browser -> server : binary = PCM16 mono 16 kHz chunks (~100 ms), only while the user speaks
+                      text   = {"type": "speech_start"|"speech_end"|"mute"|"unmute"}
   server -> browser : binary = PCM16 mono 24 kHz TTS audio
                       text   = {"type": "interim"|"final", "text": ...}
                                {"type": "bot_start"} {"type": "llm_delta", "text": ...}
+                               (browser holds the text until the first audio plays, then animates it in)
                                {"type": "bot_end"} {"type": "interrupted"} {"type": "error", ...}
 """
 import asyncio
@@ -22,8 +23,10 @@ from google.genai import types
 
 from config import LIVE_SYSTEM, LLM_MODEL, STT_LIVE_MODEL, STT_SAMPLE_RATE, TTS_MODEL
 from llm import model_step, stream_reply, user_step
+from llm import warmup as llm_warmup
 from stt import live_connect
 from tts import stream_speech
+from tts import warmup as tts_warmup
 from usage import add_usage, cost_inr, cost_inr_minutes, write_log
 
 log = logging.getLogger("live")
@@ -95,6 +98,7 @@ class LiveSession:
 
     # ---------- main loop ----------
     async def run(self):
+        warm = asyncio.create_task(self._warmup())  # overlaps with the STT connect
         async with live_connect() as stt:
             stt_task = asyncio.create_task(self._stt_loop(stt))
             muted = False
@@ -124,6 +128,7 @@ class LiveSession:
                         cmd = json.loads(msg["text"]).get("type")
                         if cmd == "speech_start":
                             self.segments += 1
+                            self.speech_end_t = None
                         elif cmd == "speech_end":
                             await end_stream()
                         elif cmd == "mute" and not muted:
@@ -135,8 +140,26 @@ class LiveSession:
                 pass
             finally:
                 stt_task.cancel()
+                warm.cancel()
                 await self._cancel_turn()
                 self._log_session()
+
+    async def _warmup(self):
+        """Tiny LLM + TTS calls at session start so the first real turn skips connection setup."""
+        t0 = time.perf_counter()
+        llm_u, tts_u = {}, {}
+        try:
+            await asyncio.gather(llm_warmup(llm_u), tts_warmup(tts_u))
+            llm_inr, tts_inr = cost_inr(LLM_MODEL, llm_u), cost_inr(TTS_MODEL, tts_u)
+            ms = int((time.perf_counter() - t0) * 1000)
+            log.info("[timing] warm-up done in %d ms", ms)
+            write_log({"type": "warmup", "session": self.session_id, "ms": {"total": ms},
+                       "tokens": {"llm": llm_u, "tts": tts_u},
+                       "cost_inr": {"llm": llm_inr, "tts": tts_inr, "total": round(llm_inr + tts_inr, 5)}})
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("warm-up failed (ignored)")
 
     def _log_session(self):
         audio_min = self.audio_bytes / (STT_SAMPLE_RATE * 2) / 60
@@ -153,8 +176,7 @@ class LiveSession:
             "stt": {"audio_min": round(audio_min, 3), "usage_reported": self.stt_usage_raw,
                     "vad_gate": True, "segments": self.segments,
                     # share of the open-mic time that was actually sent (and billed)
-                    "sent_ratio": round(audio_min * 60 / duration_s, 3) if duration_s else None},
-            "tokens": {
+                    "sent_ratio": round(audio_min * 60 / duration_s, 3) if duration_s else None},            "tokens": {
                 "llm": reduce(add_usage, (r["tokens"]["llm"] for r in self.turn_records), {}),
                 "tts": reduce(add_usage, (r["tokens"]["tts"] for r in self.turn_records), {}),
             },
@@ -185,15 +207,19 @@ class LiveSession:
                         stt_ms = int((t_final - last_interim) * 1000) if last_interim else None
                         if stt_ms is not None:
                             log.info("[timing] stt finalize: %d ms after last interim", stt_ms)
-                        if self.speech_end_t:
+                        t_end, self.speech_end_t = self.speech_end_t, None
+                        if t_end:
                             log.info("[timing] stt final: %d ms after client speech_end",
-                                     (t_final - self.speech_end_t) * 1000)
-                            self.speech_end_t = None
+                                     (t_final - t_end) * 1000)
                         last_interim = None
-                        await self._barge_in()
                         text = final.text.strip()
+                        await self._barge_in()
                         await self.send_json({"type": "final", "text": text})
-                        self.turn = asyncio.create_task(self._respond(text, t_final, stt_ms))
+                        # t0 = when the user stopped (client speech_end), else the final itself
+                        t0 = t_end or t_final
+                        timing = {"stt_finalize": stt_ms, "stt_final": int((t_final - t0) * 1000)}
+                        meta = {"t0": "speech_end" if t_end else "final"}
+                        self.turn = asyncio.create_task(self._respond(text, t0, timing, meta))
         except asyncio.CancelledError:
             raise
         except Exception as e:  # session closed (e.g. 10 min limit) or API error
@@ -215,14 +241,14 @@ class LiveSession:
             await self.send_json({"type": "interrupted"})
 
     # ---------- one bot turn ----------
-    async def _respond(self, text: str, t0: float, stt_ms: int | None):
+    async def _respond(self, text: str, t0: float, timing: dict, meta: dict):
         self.history.append(user_step(text))
         self.turn_no += 1
+        turn_no = self.turn_no
         reply = ""
         tts_jobs: asyncio.Queue = asyncio.Queue()
         all_jobs: list[asyncio.Task] = []
         ms = lambda: int((time.perf_counter() - t0) * 1000)
-        timing = {"stt_finalize": stt_ms}
         llm_usage: dict = {}
         tts_usages: list[dict] = []
         status = "ok"
@@ -230,7 +256,7 @@ class LiveSession:
         def start_tts(sentence: str):
             # Each sentence is synthesized right away (in parallel) but played in order.
             q: asyncio.Queue = asyncio.Queue()
-            n = len(all_jobs)  # chunk index (play task is job 0)
+            n = len(tts_usages) + 1  # chunk index
             log.info("[timing] %5d ms  tts #%d sent: %r", ms(), n, sentence)
             timing.setdefault("tts_first_sent", ms())
             u: dict = {}
@@ -273,6 +299,7 @@ class LiveSession:
                     timing["llm_first_token"] = ms()
                     log.info("[timing] %5d ms  llm first token", timing["llm_first_token"])
                 reply += delta
+                # browser buffers this and reveals it once the voice starts
                 await self.send_json({"type": "llm_delta", "text": delta})
                 buf += delta
                 if not first_sent:
@@ -306,9 +333,9 @@ class LiveSession:
                 t.cancel()
             if reply:
                 self.history.append(model_step(reply))
-            self._log_turn(text, reply, status, timing, llm_usage, tts_usages)
+            self._log_turn(turn_no, text, reply, status, timing, meta, llm_usage, tts_usages)
 
-    def _log_turn(self, text, reply, status, timing, llm_usage, tts_usages):
+    def _log_turn(self, turn_no, text, reply, status, timing, meta, llm_usage, tts_usages):
         # interrupted calls may never report usage -> counted as {} (unknown)
         tts_usage = reduce(add_usage, tts_usages, {})
         llm_inr = cost_inr(LLM_MODEL, llm_usage)
@@ -316,10 +343,12 @@ class LiveSession:
         record = {
             "type": "live_turn",
             "session": self.session_id,
-            "turn": self.turn_no,
+            "turn": turn_no,
             "status": status,
             "user_text": text,
             "reply_text": reply,
+            # ms are measured from meta.t0: "speech_end" (client VAD) or "final" transcript
+            "meta": meta,
             "ms": timing,
             "tokens": {"llm": llm_usage, "tts": tts_usage},
             "tts_calls": len(tts_usages),

@@ -33,6 +33,12 @@ async def stream_speech(text: str, usage: dict | None = None):
                 yield part.inline_data.data
 
 
+async def warmup(usage: dict | None = None):
+    """Tiny synthesis so the TTS connection is open before the first real turn."""
+    async for _ in stream_speech("Hi.", usage):
+        pass
+
+
 async def speech_wav(text: str, usage: dict | None = None) -> bytes:
     """Whole reply as a WAV file (speaker icon in normal chat)."""
     pcm = b"".join([chunk async for chunk in stream_speech(text, usage)])

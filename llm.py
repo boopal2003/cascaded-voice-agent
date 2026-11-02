@@ -14,6 +14,16 @@ def model_step(text: str) -> dict:
     return {"role": "model", "parts": [{"text": text}]}
 
 
+async def warmup(usage: dict | None = None):
+    """1-token call so the HTTP connection is open before the first real turn."""
+    r = await client.aio.models.generate_content(
+        model=LLM_MODEL, contents="hi",
+        config=types.GenerateContentConfig(
+            max_output_tokens=1, thinking_config=types.ThinkingConfig(thinking_level="MINIMAL")))
+    if usage is not None:
+        usage.update(usage_of_gc(r.usage_metadata))
+
+
 async def stream_reply(history: list[dict], system: str, usage: dict | None = None):
     """Yield text deltas from flash-lite with minimal thinking.
     If `usage` is given it is filled with token counts from the stream's usage_metadata."""

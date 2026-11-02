@@ -305,3 +305,123 @@ Cost comparison for this same session (Live = estimate from Google's rates; bot 
 - The gate cut STT cost by about 74%. The pipeline is now about **46% cheaper than native Live as usually used** (no gate), and about **30% cheaper even if Live used the same gate**.
 - The user noticed no detection problems or added lag.
 - Issue seen: turn 2 ("எந்த சவுண்ட் வந்து நான்") was a sentence cut by a mid-sentence pause (600 ms `hangoverMs`). The bot replied "your question wasn't complete", then the turn was interrupted by the rest of the sentence. Consider `hangoverMs` 800–900 ms if this happens often; it would add about 0.2–0.3 s to every turn.
+
+### Change 9: Speculative LLM start + warm-up calls (2026-11-02)
+
+**What changed**
+- **Speculative start** (`pipeline.py`): on the client's `speech_end`, the turn starts immediately on the **latest interim transcript**, without waiting about 0.3–0.4 s for the final. The LLM and TTS run right away, but **nothing reaches the browser or history** until the final transcript arrives:
+  - final ≈ the interim (ignoring case, spaces and punctuation) → **HIT**: the held text and audio are released at once.
+  - final differs, or a new interim shows the user kept talking → **MISS**: the speculative turn is cancelled silently and a normal turn starts on the final.
+  - Missed speculative turns still cost tokens; they are logged with `status: "speculative_discarded"`.
+- **Warm-up** (`llm.warmup`, `tts.warmup`): a 1-token LLM call and a "Hi." TTS call when live mode opens, run in parallel with the STT connect, so the first real turn doesn't pay for connection setup. Logged as `type: "warmup"` with ms and cost.
+- **Timing baseline changed:** turn `ms` are now measured from **client `speech_end`** (when the user stopped), shown as `meta.t0: "speech_end"`. Earlier changes measured from the final transcript, so new numbers include about 0.3–0.4 s that earlier numbers didn't. This is closer to what the user actually feels (plus the 600 ms VAD silence wait).
+- New fields: `live_turn.meta` {t0, speculative}, `ms.stt_final` (final transcript relative to t0), and `live_session.speculative` {hits, misses}.
+- Offline check with fake LLM and TTS: no output before confirmation, everything released in order after it; a miss sends nothing and leaves history untouched.
+
+**Why**
+- To cut the wait between the user stopping and the bot speaking with the same models. Expected to save about 0.3–0.4 s per turn (speculation hit) plus about 0.2–0.5 s on the first turn (warm-up).
+
+**Result:** pending live test.
+
+**Live test result for Change 9: no measurable improvement ❌** (session of 82.9 s, 6 turns incl. 2 discarded speculations)
+
+| Turn | Speculative? | STT finalize | LLM first token | TTS sent → first audio | First sound (from final) |
+|---|---|---|---|---|---|
+| "curtains blind" | spec → MISS (interim changed) | n/a | n/a | n/a | n/a |
+| Curtains vs Blinds | normal | 398 | 1,126 | 1,194 | 2,393 |
+| "சரி எனக்கு இது பீ சவுண்டுக்கும்…" | spec → MISS (interim changed) | n/a | n/a | n/a | n/a |
+| P sand vs M sand | normal | 326 | 1,285 | 1,290 | 2,690 |
+| Problems in India | normal | 354 | 1,925 | 1,677 | 3,611 |
+| Job change | normal | 231 | 1,236 | 1,230 | 2,553 |
+
+- **Speculation: 0 hits, 2 misses.**
+  - The interim at `speech_end` was incomplete or different from the final (e.g. interim "curtains blind" vs final "Curtains க்கும் Blinds க்கும் உள்ள வித்தியாசம் என்…"; the final is re-decoded, even switching script).
+  - In the other 4 turns Gemini's own VAD finalized **before** our 600 ms `speech_end`, so there was nothing to speculate on and every turn used `t0: "final"`.
+  - **Conclusion:** with `transcribe-live`, the final transcript already arrives about as early as anything we can speculate on. Speculation adds complexity for no gain.
+- **Warm-up:** 1,765 ms at session start, ₹0.015. The first real turn's first sound (2,393 ms) is within the normal range, so no clear benefit is visible in one session.
+- **Average first sound: 2,811 ms (from final)**, vs 2,364 ms in Change 8.1. That's within run-to-run variance (LLM first token 1.1–1.9 s), not an improvement.
+- **TTS is now the biggest remaining delay:** 1.2–1.7 s from sending text to first audio, more than in the benchmark (~0.95 s). The user noticed this too: "LLM is fast enough but TTS is speaking late". The reply text appears on screen about 1–1.5 s before the voice starts, which makes the delay very visible.
+- Cost: ₹1.13 for 82.9 s (`sent_ratio` 0.435). Discarded speculative calls reported no usage (cancelled early), so their real cost is small but unknown.
+
+### Change 10: Removed speculative start, bot text synced to voice (2026-11-02)
+
+**What changed**
+- **Removed the speculative start** (Change 9) from `pipeline.py`: the hold/release logic, the `[spec]` logs, `speculative_discarded` and `live_session.speculative`. Turns start on the final transcript again. **Kept:** warm-up calls, and `meta.t0` (`speech_end` if the client signalled the end before the final, else `final`).
+- **Text synced to voice:**
+  - The server no longer sends `llm_delta` in live mode. Right before the first audio chunk of each TTS sentence it sends `{"type": "say", "text": sentence}`.
+  - `test-ui/app.js` reveals each sentence when its audio starts playing, scheduled on the AudioContext clock.
+  - On interruption, sentences not yet spoken are never shown, so the bubble only contains what the bot actually said.
+  - Normal chat mode still streams text as before.
+- Offline check with fake LLM and TTS: `bot_start → say(sentence 1) → audio… → say(sentence 2) → audio… → bot_end`.
+
+**Why**
+- Speculation gave 0 hits (Change 9 result): `transcribe-live` finals arrive as early as anything we could speculate on, and interims differ from the final.
+- The user noticed the voice starting 1–2 s after the text appeared. That's the TTS first-audio delay (1.2–1.7 s), made visible by the text appearing early. Showing text with the voice (as Live does) hides that gap. It doesn't make the voice itself any faster.
+
+**Result:** pending live test.
+
+---
+
+## Approach 1 summary (as of Change 10)
+- **Best result (1c):** first sound **~2.4–2.8 s** after the final transcript (about 3–3.5 s after the user stops speaking, including the 0.6 s VAD wait), at **~₹0.82–1.1/min**. That's about 30–46% cheaper than native Live (estimate) and multilingual with mid-conversation switching.
+- **What worked:**
+  - Moving the LLM and TTS calls from the Interactions API to `generate_content_stream`: about −6.5 s.
+  - The browser VAD gate: STT cost down about 74%.
+  - An early first TTS chunk.
+  - Per-message language detection with native-script replies.
+- **What didn't:** priority tier (−0.2 s at 1.8× cost), and speculative start on interim transcripts (0 hits).
+- **Remaining limit:** TTS first audio (1.0–1.7 s) plus LLM first token (1.1–1.3 s). TTS is now the biggest delay **and** the biggest cost (₹0.6–0.8 per session; Google's TTS price doubles on 2027-01-01).
+- **Next:** approach 2, which keeps the STT and LLM and replaces the TTS with a streaming-input TTS (Cartesia / ElevenLabs Flash).
+
+### Change 11: Smooth text animation synced to the voice start (2026-11-02)
+
+**What changed**
+- Feedback on Change 10: each sentence popped in suddenly when its audio started, which felt awkward. The user wanted the text to start with the first spoken word, then flow a bit faster than speech with a smooth animation (like Gemini / ChatGPT voice).
+- `pipeline.py`: live mode sends `llm_delta` again (the per-sentence `say` message was removed).
+- `test-ui/app.js`:
+  - The bot bubble shows **animated typing dots** until the voice starts.
+  - The text is buffered and revealed **word by word, starting exactly when the first audio chunk plays** (scheduled on the AudioContext clock).
+  - Reveal speed is 55 ms per word, about 18 words/s, so faster than speech; it shows 2–3 words per tick when a lot of text is waiting.
+  - On interruption the reveal stops where it is (`…` marker); a bubble with no words yet is removed (no more empty "…" bubbles).
+  - If no audio arrives (e.g. a TTS error), the text is shown at `bot_end` anyway.
+- `test-ui/style.css`: each word fades in from a slight blur (`.w`, 0.45 s), and the typing dots bounce (`.dots`).
+
+**Also seen in this test:** the user's sentence "Okay, can you tell me the difference between … curtains blinds" was split into two turns by a mid-sentence pause. That's the same `hangoverMs` (600 ms) trade-off noted under Change 8.1.
+
+**Result:** pending live test.
+
+### Change 12: VAD `hangoverMs` 600 → 900 ms (2026-11-02)
+- `test-ui/app.js` `VAD.hangoverMs = 900`.
+- **Why:** with 600 ms, short mid-sentence pauses split one question into two turns (seen in Change 8.1 and Change 11 tests), and the bot answered half a question.
+- **Trade-off:** the client ends a segment 300 ms later. Gemini's server VAD often finalizes before our `speech_end` anyway (Change 9 result), so the real added latency may be smaller than 300 ms.
+- **Result:** pending live test.
+
+**Live test result for Changes 10–12** (session of 112.3 s, 4 turns, English; ms from `meta.t0`)
+
+| Turn | t0 | STT final after t0 | First sound | Cost |
+|---|---|---|---|---|
+| Best branded cars | final | 0 | 2,197 | ₹0.267 |
+| BMW X1 price | speech_end | 368 | 2,101 | ₹0.182 |
+| "Yeah, I'm thinking of buying one, but I want to reduce the c…" | speech_end | 515 | n/a (interrupted) | ₹0 |
+| "…test drive the cars" | final | 0 | 2,228 | ₹0.300 |
+
+- **Average first sound: 2,175 ms (best so far).** The user says it "feels just like Live, just 2–3 s".
+- **Session cost: ₹1.17 for 112 s, about ₹0.63/min (lowest so far).** `sent_ratio` 0.266 (6 segments).
+- Text animation (Change 11): no complaints.
+- Turn 3 was still split, but this time by **Gemini's server VAD** (it sent a final mid-sentence), not by our 900 ms client gate. A possible next tweak is raising the server-side silence duration (Live API `realtimeInputConfig.automaticActivityDetection`); not tried yet.
+
+**Cost breakdown of this session** (112 s, 4 turns, ₹94.77/USD)
+
+| Part | Usage | Cost |
+|---|---|---|
+| STT (`transcribe-live`) | 0.50 min of audio sent (27% of 1.87 min) | ₹0.43 |
+| LLM (`flash-lite`) | 631 in + 146 out tokens | ₹0.05 |
+| TTS (`flash-lite-tts`) | 157 in + 1,212 out tokens (~48 s of speech) | ₹0.70 |
+| Warm-up | 2 tiny calls | ₹0.01 |
+| **Total** | | **₹1.19 (~₹0.64/min)** |
+
+Same conversation on native Live (estimate): **₹2.27** as usually used (mic always streaming), or **₹1.61** with the same gate trick. Ours is about 48% / 26% cheaper respectively. The interrupted turn reported no usage, so the real total is slightly higher.
+
+**Cost target set by the user:** **₹0.60–0.80 per 2-minute conversation** (now ₹1.19 to ₹1.28). That leaves headroom for large system prompts and context later.
+- TTS is 59% of the cost and doubles on 2027-01-01 (this session would become about ₹1.89), so it's the main lever. That points to a cheaper TTS in approach 2.
+- STT (36%) is next: a cheaper STT, or a tighter VAD gate.

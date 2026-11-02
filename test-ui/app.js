@@ -173,11 +173,64 @@ micBtn.onclick = async () => {
 // ---------- live mode ----------
 let ws = null, micCtx = null, micStream = null, playCtx = null;
 let playTime = 0, sources = [], leftover = null, muted = false;
-let liveUser = null, liveBot = null, tFinal = 0;
+let liveUser = null, tFinal = 0;
+
+// ---------- live bot text: typing dots until the voice starts, then words fade in ----------
+const REVEAL_MS_PER_WORD = 55; // a bit faster than speech, like Gemini / ChatGPT voice
+let reveal = null; // current bot turn: { el, buf, queue, started, ended, timer, startTimer }
+
+function revealNew() {
+  const el = addBot({ actions: false });
+  el.innerHTML = '<span class="dots"><i></i><i></i><i></i></span>';
+  return { el, buf: "", queue: [], started: false, ended: false, timer: null, startTimer: null };
+}
+
+function revealPush(r, text, final = false) {
+  r.buf += text;
+  const words = r.buf.match(/\S+\s*/g) || [];
+  // keep a trailing partial word until more text (or the end) arrives
+  r.buf = !final && words.length && !/\s$/.test(r.buf) ? words.pop() : "";
+  r.queue.push(...words);
+  revealRun(r);
+}
+
+function revealStart(r) {
+  if (r.started) return;
+  r.started = true;
+  r.el.innerHTML = ""; r.el.dataset.raw = "";
+  revealRun(r);
+}
+
+function revealRun(r) {
+  if (!r.started || r.timer) return;
+  r.timer = setInterval(() => {
+    // catch up faster if a lot of text is waiting
+    const n = r.queue.length > 25 ? 3 : r.queue.length > 10 ? 2 : 1;
+    for (let i = 0; i < n && r.queue.length; i++) {
+      const w = r.queue.shift();
+      const span = document.createElement("span");
+      span.className = "w"; span.textContent = w;
+      r.el.appendChild(span);
+      r.el.dataset.raw += w;
+    }
+    scrollDown();
+    if (!r.queue.length) { clearInterval(r.timer); r.timer = null; }
+  }, REVEAL_MS_PER_WORD);
+}
+
+function revealStop(r) {
+  // interrupted: stop where we are; drop an empty bubble
+  clearInterval(r.timer); clearTimeout(r.startTimer);
+  const unfinished = !r.ended || r.queue.length || r.buf;
+  r.queue = []; r.buf = ""; r.timer = null;
+  if (!r.started || !r.el.dataset.raw) r.el.remove();
+  else if (unfinished) r.el.classList.add("cut");
+}
 
 function stopPlayback() {
   sources.forEach((s) => { try { s.stop(); } catch {} });
   sources = []; leftover = null;
+  if (reveal) { revealStop(reveal); reveal = null; }
   if (playCtx) playTime = playCtx.currentTime;
   setOrb();
 }
@@ -196,6 +249,11 @@ function playPcm(buf) {
   src.buffer = audio; src.connect(playCtx.destination);
   playTime = Math.max(playTime, playCtx.currentTime + 0.02);
   src.start(playTime);
+  if (reveal && !reveal.started && !reveal.startTimer) {
+    // start showing the text exactly when the first word is heard
+    const r = reveal;
+    r.startTimer = setTimeout(() => revealStart(r), Math.max(0, (playTime - playCtx.currentTime) * 1000));
+  }
   playTime += audio.duration;
   sources.push(src);
   src.onended = () => { sources = sources.filter((s) => s !== src); setOrb(); };
@@ -225,18 +283,21 @@ function onLiveMessage(msg) {
       liveUser = null;
       break;
     case "bot_start":
-      liveBot = addBot({ actions: false });
+      if (reveal) revealStop(reveal);
+      reveal = revealNew();
       break;
     case "llm_delta":
-      if (liveBot) appendBot(liveBot, msg.text);
+      if (reveal) revealPush(reveal, msg.text);
       break;
     case "interrupted":
       stopPlayback();
-      if (liveBot) liveBot.classList.add("cut");
-      liveBot = null;
       break;
     case "bot_end":
-      liveBot = null;
+      if (reveal) {
+        reveal.ended = true;
+        revealPush(reveal, "", true);
+        if (!reveal.startTimer) revealStart(reveal); // no audio arrived (e.g. TTS error): show anyway
+      }
       break;
     case "error":
       console.error(msg.message);
@@ -277,7 +338,7 @@ const VAD = {
   keepDb: 7,          // lower threshold to stay "speaking" (hysteresis)
   peakDropDb: 20,     // also silent when this far below the segment's speech peak
   startChunks: 2,     // loud chunks in a row needed to start (200 ms)
-  hangoverMs: 600,    // silence before speech_end
+  hangoverMs: 900,    // silence before speech_end (600 split sentences on short pauses)
   maxSegmentMs: 30000, // safety: force speech_end after this long
   preRollChunks: 5,   // audio kept before the start trigger (500 ms incl. trigger chunks)
   minFloorDb: 20,     // floor never goes below this (noise suppression can output ~silence)
@@ -353,7 +414,7 @@ function endLive() {
   micStream?.getTracks().forEach((t) => t.stop());
   micCtx?.close(); playCtx?.close();
   micCtx = playCtx = micStream = null;
-  liveUser = liveBot = null;
+  liveUser = null;
   liveBar.classList.add("hidden");
   normalBar.classList.remove("hidden");
 }
