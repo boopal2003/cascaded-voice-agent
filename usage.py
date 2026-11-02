@@ -34,6 +34,18 @@ def usage_of(u) -> dict:
     }
 
 
+def usage_of_gc(u) -> dict:
+    """generate_content usage_metadata -> {in, out, thought, total} (None-safe)."""
+    if u is None:
+        return {}
+    return {
+        "in": u.prompt_token_count or 0,
+        "out": u.candidates_token_count or 0,
+        "thought": u.thoughts_token_count or 0,
+        "total": u.total_token_count or 0,
+    }
+
+
 def add_usage(a: dict, b: dict) -> dict:
     return {k: a.get(k, 0) + b.get(k, 0) for k in set(a) | set(b)}
 

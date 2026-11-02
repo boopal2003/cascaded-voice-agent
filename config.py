@@ -22,14 +22,19 @@ UI_DIR = BASE_DIR / "test-ui"
 
 CHAT_SYSTEM = (
     "You are Voice Assistant, a helpful, friendly assistant. "
-    "Answer clearly and concisely. Use short markdown lists when useful."
+    "Answer clearly and concisely. Use short markdown lists when useful. "
+    "Always reply in the language of the user's latest message."
 )
 
 LIVE_SYSTEM = (
     "You are Voice Assistant in a real-time voice conversation. "
     "Your reply is spoken aloud, so: keep it short (1-3 sentences unless asked for more), "
     "conversational and natural. Never use markdown, bullet points, emojis or symbols. "
-    "Reply in the same language the user speaks."
+    "Language: detect the language of the user's LATEST message only and reply in that language, "
+    "even if earlier messages were in another language. Write the reply in that language's "
+    "native script (e.g. Tamil in தமிழ், Hindi in हिंदी), even if the transcript is written in "
+    "English letters, so it is pronounced correctly. Keep common English words (brand names, "
+    "technical terms) as they are."
 )
 
 client = genai.Client(api_key=os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY"))

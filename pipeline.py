@@ -80,6 +80,8 @@ class LiveSession:
         self.started = time.perf_counter()
         self.turn_no = 0
         self.audio_bytes = 0  # mic audio sent to STT
+        self.segments = 0  # speech segments sent by the client VAD gate
+        self.speech_end_t: float | None = None
         self.stt_usage_raw: dict | None = None
         self.turn_records: list[dict] = []
 
@@ -96,21 +98,37 @@ class LiveSession:
         async with live_connect() as stt:
             stt_task = asyncio.create_task(self._stt_loop(stt))
             muted = False
+            stream_open = False  # audio sent since the last audio_stream_end
+
+            async def end_stream():
+                # tells STT the speaker stopped -> finalizes the turn immediately (hybrid VAD)
+                nonlocal stream_open
+                if stream_open:
+                    stream_open = False
+                    self.speech_end_t = time.perf_counter()
+                    await stt.send_realtime_input(audio_stream_end=True)
+
             try:
                 while True:
                     msg = await self.ws.receive()
                     if msg["type"] == "websocket.disconnect":
                         break
                     if msg.get("bytes") is not None:
+                        # browser only sends audio while it detects speech (client VAD gate)
                         if not muted:
+                            stream_open = True
                             self.audio_bytes += len(msg["bytes"])
                             await stt.send_realtime_input(audio=types.Blob(
                                 data=msg["bytes"], mime_type=f"audio/pcm;rate={STT_SAMPLE_RATE}"))
                     elif msg.get("text"):
                         cmd = json.loads(msg["text"]).get("type")
-                        if cmd == "mute" and not muted:
+                        if cmd == "speech_start":
+                            self.segments += 1
+                        elif cmd == "speech_end":
+                            await end_stream()
+                        elif cmd == "mute" and not muted:
                             muted = True
-                            await stt.send_realtime_input(audio_stream_end=True)
+                            await end_stream()
                         elif cmd == "unmute":
                             muted = False
             except WebSocketDisconnect:
@@ -125,13 +143,17 @@ class LiveSession:
         stt_inr = cost_inr_minutes(STT_LIVE_MODEL, audio_min)
         turns_inr = sum(r["cost_inr"]["total"] for r in self.turn_records)
         firsts = [r["ms"]["first_audio"] for r in self.turn_records if r["ms"].get("first_audio")]
+        duration_s = time.perf_counter() - self.started
         write_log({
             "type": "live_session",
             "session": self.session_id,
-            "duration_s": round(time.perf_counter() - self.started, 1),
+            "duration_s": round(duration_s, 1),
             "turns": len(self.turn_records),
             "models": {"stt": STT_LIVE_MODEL, "llm": LLM_MODEL, "tts": TTS_MODEL},
-            "stt": {"audio_min": round(audio_min, 3), "usage_reported": self.stt_usage_raw},
+            "stt": {"audio_min": round(audio_min, 3), "usage_reported": self.stt_usage_raw,
+                    "vad_gate": True, "segments": self.segments,
+                    # share of the open-mic time that was actually sent (and billed)
+                    "sent_ratio": round(audio_min * 60 / duration_s, 3) if duration_s else None},
             "tokens": {
                 "llm": reduce(add_usage, (r["tokens"]["llm"] for r in self.turn_records), {}),
                 "tts": reduce(add_usage, (r["tokens"]["tts"] for r in self.turn_records), {}),
@@ -163,6 +185,10 @@ class LiveSession:
                         stt_ms = int((t_final - last_interim) * 1000) if last_interim else None
                         if stt_ms is not None:
                             log.info("[timing] stt finalize: %d ms after last interim", stt_ms)
+                        if self.speech_end_t:
+                            log.info("[timing] stt final: %d ms after client speech_end",
+                                     (t_final - self.speech_end_t) * 1000)
+                            self.speech_end_t = None
                         last_interim = None
                         await self._barge_in()
                         text = final.text.strip()

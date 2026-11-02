@@ -91,6 +91,11 @@ main { flex: 1; overflow-y: auto; padding: 8px 16px 16px; display: flex; flex-di
 }
 .orb.listening { animation: breathe 2s ease-in-out infinite; }
 .orb.speaking { animation: talk .5s ease-in-out infinite; }
+/* mic audio is being sent to STT (client VAD gate open) */
+.orb.hearing {
+  background: radial-gradient(ellipse at center, #fff 0%, #d6ecff 45%, #7fbcf5 100%);
+  box-shadow: 0 0 26px rgba(80,160,240,.7);
+}
 
 @keyframes pulse { 50% { transform: scale(1.08); } }
 @keyframes breathe { 50% { box-shadow: 0 0 30px rgba(255,170,100,.8); } }

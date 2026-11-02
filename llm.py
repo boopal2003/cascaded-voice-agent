@@ -1,28 +1,29 @@
+from google.genai import types
+
 from config import LLM_MODEL, client
-from usage import usage_of
+from usage import usage_of_gc
+
+# generate_content_stream: ~1.2 s first token vs ~5 s on the Interactions API (see docs, Change 5)
 
 
 def user_step(text: str) -> dict:
-    return {"type": "user_input", "content": [{"type": "text", "text": text}]}
+    return {"role": "user", "parts": [{"text": text}]}
 
 
 def model_step(text: str) -> dict:
-    return {"type": "model_output", "content": [{"type": "text", "text": text}]}
+    return {"role": "model", "parts": [{"text": text}]}
 
 
 async def stream_reply(history: list[dict], system: str, usage: dict | None = None):
     """Yield text deltas from flash-lite with minimal thinking.
-    If `usage` is given it is filled with token counts when the stream completes."""
-    stream = await client.aio.interactions.create(
-        model=LLM_MODEL,
-        input=history,
+    If `usage` is given it is filled with token counts from the stream's usage_metadata."""
+    config = types.GenerateContentConfig(
         system_instruction=system,
-        generation_config={"thinking_level": "minimal"},
-        stream=True,
+        thinking_config=types.ThinkingConfig(thinking_level="MINIMAL"),
     )
-    async for event in stream:
-        if event.event_type == "step.delta" and event.delta.type == "text":
-            if event.delta.text:
-                yield event.delta.text
-        elif event.event_type == "interaction.completed" and usage is not None:
-            usage.update(usage_of(event.interaction.usage))
+    async for r in await client.aio.models.generate_content_stream(
+            model=LLM_MODEL, contents=history, config=config):
+        if usage is not None and r.usage_metadata:
+            usage.update(usage_of_gc(r.usage_metadata))  # cumulative, last one wins
+        if r.text:
+            yield r.text

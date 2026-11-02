@@ -203,8 +203,10 @@ function playPcm(buf) {
 }
 
 function setOrb() {
+  const hearing = !!(vad && vad.speaking); // mic audio is being streamed to STT
   orb.classList.toggle("speaking", sources.length > 0);
-  orb.classList.toggle("listening", sources.length === 0 && !muted);
+  orb.classList.toggle("hearing", hearing);
+  orb.classList.toggle("listening", sources.length === 0 && !muted && !hearing);
 }
 
 function onLiveMessage(msg) {
@@ -262,9 +264,74 @@ liveBtn.onclick = async () => {
   ws.binaryType = "arraybuffer";
   ws.onmessage = (e) => (typeof e.data === "string" ? onLiveMessage(JSON.parse(e.data)) : playPcm(e.data));
   ws.onclose = () => endLive();
-  node.port.onmessage = (e) => { if (ws && ws.readyState === 1 && !muted) ws.send(e.data); };
+  resetVad();
+  node.port.onmessage = (e) => onMicChunk(e.data);
   setOrb();
 };
+
+// ---------- client VAD gate: only stream mic audio to STT while the user speaks ----------
+// Loudness in dB above an adaptive noise floor, per 100 ms chunk. Tune here.
+const VAD = {
+  startDb: 12,        // dB above noise floor to count as speech
+  bargeDb: 22,        // higher threshold while the bot is talking (avoid its own echo)
+  keepDb: 7,          // lower threshold to stay "speaking" (hysteresis)
+  peakDropDb: 20,     // also silent when this far below the segment's speech peak
+  startChunks: 2,     // loud chunks in a row needed to start (200 ms)
+  hangoverMs: 600,    // silence before speech_end
+  maxSegmentMs: 30000, // safety: force speech_end after this long
+  preRollChunks: 5,   // audio kept before the start trigger (500 ms incl. trigger chunks)
+  minFloorDb: 20,     // floor never goes below this (noise suppression can output ~silence)
+};
+let vad;
+function resetVad() { vad = { floor: null, speaking: false, loud: 0, silentMs: 0, preRoll: [], peak: 0, segMs: 0 }; }
+
+function chunkDb(buf) {
+  const pcm = new Int16Array(buf);
+  let sum = 0;
+  for (let i = 0; i < pcm.length; i++) sum += pcm[i] * pcm[i];
+  return 20 * Math.log10(Math.sqrt(sum / pcm.length) + 1e-9);
+}
+
+function onMicChunk(buf) {
+  if (!ws || ws.readyState !== 1 || muted) return;
+  const db = chunkDb(buf);
+  if (!vad.speaking) {
+    // noise floor: falls fast, rises slowly
+    vad.floor = vad.floor == null ? db : db < vad.floor ? (db + vad.floor) / 2 : vad.floor * 0.98 + db * 0.02;
+    vad.floor = Math.max(vad.floor, VAD.minFloorDb);
+  }
+  const startThr = vad.floor + (sources.length ? VAD.bargeDb : VAD.startDb);
+
+  if (!vad.speaking) {
+    vad.preRoll.push(buf);
+    if (vad.preRoll.length > VAD.preRollChunks) vad.preRoll.shift();
+    vad.loud = db > startThr ? vad.loud + 1 : 0;
+    if (vad.loud >= VAD.startChunks) {
+      vad.speaking = true; vad.silentMs = 0; vad.peak = db; vad.segMs = 0;
+      console.log(`[vad] start  db=${db.toFixed(1)} floor=${vad.floor.toFixed(1)} thr=${startThr.toFixed(1)}`);
+      ws.send(JSON.stringify({ type: "speech_start" }));
+      vad.preRoll.forEach((b) => ws.send(b)); // includes ~300 ms before the trigger
+      vad.preRoll = [];
+      setOrb();
+    }
+    return;
+  }
+
+  ws.send(buf);
+  vad.segMs += 100;
+  vad.peak = Math.max(vad.peak, db);
+  // "still speaking" must beat: floor + keep (or barge threshold while the bot talks, so its
+  // echo doesn't hold the gate open) AND be within peakDropDb of the user's own speech peak
+  const keepThr = Math.max(vad.floor + (sources.length ? VAD.bargeDb : VAD.keepDb), vad.peak - VAD.peakDropDb);
+  vad.silentMs = db > keepThr ? 0 : vad.silentMs + 100;
+  if (vad.silentMs >= VAD.hangoverMs || vad.segMs >= VAD.maxSegmentMs) {
+    console.log(`[vad] end    db=${db.toFixed(1)} keepThr=${keepThr.toFixed(1)} peak=${vad.peak.toFixed(1)} ` +
+      `floor=${vad.floor.toFixed(1)} seg=${vad.segMs}ms${vad.segMs >= VAD.maxSegmentMs ? " (max)" : ""}`);
+    vad.speaking = false; vad.loud = 0;
+    ws.send(JSON.stringify({ type: "speech_end" }));
+    setOrb();
+  }
+}
 
 function setMuteIcon() {
   $("micIcon").innerHTML = muted ? ICON.micOff : ICON.mic;
@@ -273,6 +340,7 @@ function setMuteIcon() {
 
 muteBtn.onclick = () => {
   muted = !muted;
+  if (muted) resetVad(); // server ends the open stream on "mute"
   setMuteIcon(); setOrb();
   if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: muted ? "mute" : "unmute" }));
 };
