@@ -6,10 +6,12 @@ Each approach (a stack of models/providers) is tested with the same app and meas
 
 ## How it works
 ```
-Browser mic ──PCM──▶ STT (streaming) ──text──▶ LLM (streaming) ──sentences──▶ TTS (streaming) ──PCM──▶ Browser speaker
+Browser mic ─▶ VAD gate ──PCM (only while speaking)──▶ STT (streaming) ──text──▶ LLM (streaming) ──sentences──▶ TTS (streaming) ──PCM──▶ Browser speaker
 ```
 - Every stage streams and the stages overlap. The first few words of the reply go to TTS as soon as they arrive.
 - **Barge-in:** if the user speaks while the bot is talking, the bot stops.
+- **VAD gate:** the browser only streams mic audio while the user is speaking; the STT connection stays open. That way STT isn't billed for silence or while the bot is talking.
+- **Multilingual:** language is auto-detected per message, and the bot replies in the same language (native script for Indian languages), even when the user switches mid-conversation.
 - A FastAPI backend plus a simple test UI (`test-ui/`), with a **mic** mode (record → transcribe → chat) and a **live** mode (full voice conversation).
 - Every turn is logged to `logs/usage.log` as JSON lines: date/time, latency (ms) per stage, tokens per model, and cost in INR.
 
