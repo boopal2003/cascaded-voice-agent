@@ -461,3 +461,8 @@ Same conversation on native Live (estimate): **₹2.27** as usually used (mic al
   - Nothing changes for cost or logs: all pipelines keep generating, billing and logging the same, and only what reaches the speaker changes.
 - **Why:** to hear the real Live voice and latency next to ours, not just read the numbers.
 - **Result:** pending live test.
+
+**First comparison test (Changes 13–14)** (session `6394b986`, about 55 s, **on speakers, not headphones**)
+- All three pipelines ran and logged real numbers. Native Live first audio was 1.2–1.5 s from voice end; Live per-turn cost was ₹0.23 then ₹0.40–0.41, growing with context as expected.
+- **Not a fair result:** on speakers, the mic picked up the bot audio, so the gate stayed open (`sent_ratio` 0.95 for ours and `live_gated`). Our STT cost ₹0.76 (session total ₹1.10 vs Live ₹0.63–0.65).
+- **Listen switch:** no sound when switching to a Live column. The likely cause is the same echo: our STT transcribes the Live voice from the speakers → interim → client barge-in stops playback. Not debugged further, by the user's choice. **Re-test with headphones** for a fair cost comparison.
