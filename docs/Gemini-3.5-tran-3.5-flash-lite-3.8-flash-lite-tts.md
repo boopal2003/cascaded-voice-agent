@@ -425,3 +425,39 @@ Same conversation on native Live (estimate): **₹2.27** as usually used (mic al
 **Cost target set by the user:** **₹0.60–0.80 per 2-minute conversation** (now ₹1.19 to ₹1.28). That leaves headroom for large system prompts and context later.
 - TTS is 59% of the cost and doubles on 2027-01-01 (this session would become about ₹1.89), so it's the main lever. That points to a cheaper TTS in approach 2.
 - STT (36%) is next: a cheaper STT, or a tighter VAD gate.
+
+### Change 13: Comparison page vs native Live (real cost) + per-pipeline log files (2026-11-03)
+
+**What changed**
+- **New page `/comparision`** (`test-ui/comparision.html`, `compare.js`, `compare.css`): our app on the left (the only one heard), plus up to two **muted** native `gemini-3.8-live` columns showing transcripts, per-turn stats and totals.
+  - `live_full`: gets **all** mic audio (normal Live usage).
+  - `live_gated`: gets only the audio our VAD gate passes (same as our STT).
+  - Enabled only by `.env` `COMPARE_LIVE_FULL=true` / `COMPARE_LIVE_GATED=true` (default off). The normal page `/` never starts them.
+- `live_compare.py`: one Live session per enabled pipeline, with the same `LIVE_SYSTEM` prompt, input and output transcription on, and audio output received but discarded. Logs real per-turn `usage_metadata` with cost by modality (`LIVE_PRICES`: in text $0.75, in audio $3.00, out text + thinking $4.50, out audio $12.00 per 1M).
+- `pipeline.py`:
+  - On the comparison page the browser sends **all** audio plus `speech_start`/`speech_end`, and the gate (with the same 5-chunk pre-roll) is applied **server-side**, so `live_full` gets everything while ours and `live_gated` get gated audio.
+  - `speech_end` now carries `silent_ms`, so the server knows when the voice actually stopped. Every pipeline logs `first_audio_from_voice_end` (ours included), measured from the same point.
+  - Ours sends `turn_stats` to the page after each turn.
+- **Logs split per pipeline:** `logs/usage.log` was renamed to `logs/gemini-transcribe_flash-lite_flash-lite-tts.log` (ours); new `logs/gemini-3.8-live_full.log` and `logs/gemini-3.8-live_gated.log`.
+
+**Why**
+- The earlier Live costs were estimates. The user wanted real numbers from the same conversation, side by side, to settle the comparison.
+
+**Probe before building** (2 text turns on `gemini-3.8-live`):
+- One `usage_metadata` per turn.
+- Prompt tokens **grow each turn** (555 → 637, including the previous reply's audio as context), so **Live re-bills the conversation every turn**.
+- It also used 23–28 thinking tokens per turn.
+- About 308 prompt text tokens even for "Say hello." (hidden system/setup tokens).
+
+**Result:** pending live test (use headphones).
+
+### Change 14: Comparison page, listen switch (2026-11-03)
+- First test of Change 13: working as intended, per the user.
+- **What changed:** a 🔊 button on each column (`.listen-btn`) works like a radio button, so exactly one pipeline is audible (default **Ours**).
+  - Browser → server: `{"type": "listen", "pipeline": "ours" | "live_full" | "live_gated"}`. The server sends audio only from the selected pipeline: ours via its player, Live via `live_compare.py`, which now forwards its PCM16 24 kHz output.
+  - Switching stops current playback immediately (`stopAudio()`, now separate from `stopPlayback()`, which also stops our text reveal).
+  - A Live `interrupted` event stops playback if that column is selected.
+  - While Ours is muted, its reply text animates in without waiting for audio.
+  - Nothing changes for cost or logs: all pipelines keep generating, billing and logging the same, and only what reaches the speaker changes.
+- **Why:** to hear the real Live voice and latency next to ours, not just read the numbers.
+- **Result:** pending live test.

@@ -3,7 +3,7 @@ import logging
 import time
 
 from fastapi import FastAPI, File, UploadFile, WebSocket
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -83,6 +83,12 @@ async def tts(req: TTSRequest):
 @app.websocket("/live")
 async def live(ws: WebSocket):
     await handle_live(ws)
+
+
+@app.get("/comparision")
+async def comparision():
+    """Split-screen test page: ours vs native Live (enable COMPARE_LIVE_* in .env)."""
+    return FileResponse(UI_DIR / "comparision.html")
 
 
 # Serve the test UI at /

@@ -12,6 +12,11 @@ STT_MODEL = "gemini-3.5-transcribe"            # mic button (REST, whole clip)
 STT_LIVE_MODEL = "gemini-3.5-transcribe-live"  # live mode (WebSocket streaming)
 LLM_MODEL = "gemini-3.5-flash-lite"
 TTS_MODEL = "gemini-3.8-flash-lite-tts"
+LIVE_MODEL = "gemini-3.8-live"  # comparison page only
+
+# Comparison page (/comparision) only: run native Live side by side (muted). Off unless "true".
+COMPARE_LIVE_FULL = os.getenv("COMPARE_LIVE_FULL", "false").lower() == "true"    # gets all mic audio
+COMPARE_LIVE_GATED = os.getenv("COMPARE_LIVE_GATED", "false").lower() == "true"  # gets gated audio only
 
 TTS_VOICE = os.getenv("TTS_VOICE", "Kore")
 TTS_SAMPLE_RATE = 24000

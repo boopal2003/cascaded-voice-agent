@@ -227,13 +227,28 @@ function revealStop(r) {
   else if (unfinished) r.el.classList.add("cut");
 }
 
-function stopPlayback() {
+// which pipeline is audible (comparison page can switch to a native Live column)
+let listen = "ours";
+
+function stopAudio() {
   sources.forEach((s) => { try { s.stop(); } catch {} });
   sources = []; leftover = null;
-  if (reveal) { revealStop(reveal); reveal = null; }
   if (playCtx) playTime = playCtx.currentTime;
   setOrb();
 }
+
+function stopPlayback() {
+  stopAudio();
+  if (reveal) { revealStop(reveal); reveal = null; }
+}
+
+// comparison page: hear only `p`; the server stops sending the others' audio
+window.setListen = (p) => {
+  listen = p;
+  stopAudio();
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "listen", pipeline: p }));
+};
+window.stopAudio = stopAudio;
 
 function playPcm(buf) {
   let bytes = new Uint8Array(buf);
@@ -249,7 +264,7 @@ function playPcm(buf) {
   src.buffer = audio; src.connect(playCtx.destination);
   playTime = Math.max(playTime, playCtx.currentTime + 0.02);
   src.start(playTime);
-  if (reveal && !reveal.started && !reveal.startTimer) {
+  if (listen === "ours" && reveal && !reveal.started && !reveal.startTimer) {
     // start showing the text exactly when the first word is heard
     const r = reveal;
     r.startTimer = setTimeout(() => revealStart(r), Math.max(0, (playTime - playCtx.currentTime) * 1000));
@@ -287,7 +302,10 @@ function onLiveMessage(msg) {
       reveal = revealNew();
       break;
     case "llm_delta":
-      if (reveal) revealPush(reveal, msg.text);
+      if (reveal) {
+        revealPush(reveal, msg.text);
+        if (listen !== "ours") revealStart(reveal); // our voice is muted: don't wait for audio
+      }
       break;
     case "interrupted":
       stopPlayback();
@@ -303,6 +321,9 @@ function onLiveMessage(msg) {
       console.error(msg.message);
       appendBot(addBot({ actions: false }), `[error] ${msg.message}`);
       break;
+    default:
+      // compare_info / cmp / turn_stats: handled by compare.js on the comparison page
+      if (window.onCompareMessage) window.onCompareMessage(msg);
   }
 }
 
@@ -323,6 +344,11 @@ liveBtn.onclick = async () => {
 
   ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/live`);
   ws.binaryType = "arraybuffer";
+  ws.onopen = () => {
+    if (!COMPARE) return;
+    ws.send(JSON.stringify({ type: "compare" }));
+    if (listen !== "ours") ws.send(JSON.stringify({ type: "listen", pipeline: listen }));
+  };
   ws.onmessage = (e) => (typeof e.data === "string" ? onLiveMessage(JSON.parse(e.data)) : playPcm(e.data));
   ws.onclose = () => endLive();
   resetVad();
@@ -353,8 +379,13 @@ function chunkDb(buf) {
   return 20 * Math.log10(Math.sqrt(sum / pcm.length) + 1e-9);
 }
 
+// comparison page (/comparision): ALL audio goes to the server (native Live "full" needs it);
+// the gate is applied server-side from speech_start/speech_end, with the same pre-roll
+const COMPARE = !!window.COMPARE || !!window.COMPARE_LIVE_FULL;
+
 function onMicChunk(buf) {
   if (!ws || ws.readyState !== 1 || muted) return;
+  if (COMPARE) ws.send(buf);
   const db = chunkDb(buf);
   if (!vad.speaking) {
     // noise floor: falls fast, rises slowly
@@ -371,14 +402,14 @@ function onMicChunk(buf) {
       vad.speaking = true; vad.silentMs = 0; vad.peak = db; vad.segMs = 0;
       console.log(`[vad] start  db=${db.toFixed(1)} floor=${vad.floor.toFixed(1)} thr=${startThr.toFixed(1)}`);
       ws.send(JSON.stringify({ type: "speech_start" }));
-      vad.preRoll.forEach((b) => ws.send(b)); // includes ~300 ms before the trigger
+      if (!COMPARE) vad.preRoll.forEach((b) => ws.send(b)); // includes ~300 ms before the trigger
       vad.preRoll = [];
       setOrb();
     }
     return;
   }
 
-  ws.send(buf);
+  if (!COMPARE) ws.send(buf);
   vad.segMs += 100;
   vad.peak = Math.max(vad.peak, db);
   // "still speaking" must beat: floor + keep (or barge threshold while the bot talks, so its
@@ -389,7 +420,8 @@ function onMicChunk(buf) {
     console.log(`[vad] end    db=${db.toFixed(1)} keepThr=${keepThr.toFixed(1)} peak=${vad.peak.toFixed(1)} ` +
       `floor=${vad.floor.toFixed(1)} seg=${vad.segMs}ms${vad.segMs >= VAD.maxSegmentMs ? " (max)" : ""}`);
     vad.speaking = false; vad.loud = 0;
-    ws.send(JSON.stringify({ type: "speech_end" }));
+    // silent_ms lets the server know when the voice actually stopped (for first-sound timing)
+    ws.send(JSON.stringify({ type: "speech_end", silent_ms: vad.silentMs }));
     setOrb();
   }
 }

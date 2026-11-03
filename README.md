@@ -14,7 +14,7 @@ Browser mic ─▶ VAD gate ──PCM (only while speaking)──▶ STT (stream
 - **Text synced to voice:** in live mode each sentence of the reply appears on screen when its audio starts playing, as in Live.
 - **Multilingual:** language is auto-detected per message, and the bot replies in the same language (native script for Indian languages), even when the user switches mid-conversation.
 - A FastAPI backend plus a simple test UI (`test-ui/`), with a **mic** mode (record → transcribe → chat) and a **live** mode (full voice conversation).
-- Every turn is logged to `logs/usage.log` as JSON lines: date/time, latency (ms) per stage, tokens per model, and cost in INR.
+- Every turn is logged as JSON lines (date/time, latency in ms per stage, tokens per model, cost in INR), one file per pipeline in `logs/`.
 
 ## Approaches compared
 
@@ -42,6 +42,20 @@ Browser mic ─▶ VAD gate ──PCM (only while speaking)──▶ STT (stream
   - **Cost target:** **₹0.60–0.80 per 2-minute conversation** (now about ₹1.2–1.3), to leave room for large prompts and context later.
   - **Remaining limit:** TTS first audio (1.0–1.7 s) is now the biggest delay and the biggest cost, followed by the LLM first token (1.1–1.3 s). **Next: approach 2 with a faster streaming TTS.**
 
+## Comparison page: ours vs native Live (real numbers)
+`http://localhost:8000/comparision` is a split screen for testing. The normal page (`/`) never runs these extra sessions.
+- **Ours:** the only pipeline you hear.
+- **Gemini 3.8 Live · full:** native `gemini-3.8-live` fed **all** mic audio (normal Live usage). Muted, text only.
+- **Gemini 3.8 Live · gated:** the same model fed only the audio our VAD gate lets through. Muted, text only.
+- Each Live session runs only if enabled in `.env` (off by default):
+  ```
+  COMPARE_LIVE_FULL=true
+  COMPARE_LIVE_GATED=true
+  ```
+- **🔊 listen switch:** exactly one column is audible (default: Ours). Clicking 🔊 on another column plays that pipeline's real voice and mutes the others. All three keep running, logging and billing the same either way.
+- Each column shows per-turn first-sound time (from when the user stopped speaking, the same reference for all), tokens and ₹, plus totals. Live cost uses **Google's real per-turn `usage_metadata`**, including the conversation context it re-bills every turn, not an estimate.
+- **Use headphones:** otherwise the Live sessions hear our bot's voice. Answers will differ (different model and turn-taking), so compare cost and speed, not wording. A comparison run costs about 3× a normal test.
+
 ## Metrics recorded for every approach
 - Latency (ms): STT finalize, LLM first token, TTS first audio, first sound, total
 - Tokens per model (input / output / thinking)
@@ -63,5 +77,6 @@ Open http://localhost:8000.
 config.py  stt.py  llm.py  tts.py  pipeline.py  main.py  usage.py   backend (current approach)
 test-ui/                                                           test web UI
 docs/                                                              one write-up per approach
-logs/usage.log                                                     raw test records (JSON lines)
+logs/gemini-transcribe_flash-lite_flash-lite-tts.log               our pipeline (JSON lines)
+logs/gemini-3.8-live_full.log / gemini-3.8-live_gated.log         native Live, comparison page only
 ```

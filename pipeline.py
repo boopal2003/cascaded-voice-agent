@@ -16,12 +16,15 @@ import logging
 import re
 import time
 import uuid
+from collections import deque
 from functools import reduce
 
 from fastapi import WebSocket, WebSocketDisconnect
 from google.genai import types
 
-from config import LIVE_SYSTEM, LLM_MODEL, STT_LIVE_MODEL, STT_SAMPLE_RATE, TTS_MODEL
+from config import (COMPARE_LIVE_FULL, COMPARE_LIVE_GATED, LIVE_SYSTEM, LLM_MODEL, STT_LIVE_MODEL,
+                    STT_SAMPLE_RATE, TTS_MODEL)
+from live_compare import LiveCompare
 from llm import model_step, stream_reply, user_step
 from llm import warmup as llm_warmup
 from stt import live_connect
@@ -87,10 +90,25 @@ class LiveSession:
         self.speech_end_t: float | None = None
         self.stt_usage_raw: dict | None = None
         self.turn_records: list[dict] = []
+        # when the user actually stopped speaking (client VAD: speech_end time - silence), for
+        # "first sound after the user stopped" comparable across ours and native Live
+        self.voice_ends: list[float] = []
+        # comparison page only: native Live sessions fed the same mic audio (muted)
+        self.compare: dict[str, LiveCompare] = {}
+        # which pipeline the browser hears ("ours" | "live_full" | "live_gated"); others stay muted
+        self.listen = "ours"
+
+    def voice_end_before(self, t: float) -> float | None:
+        ends = [v for v in self.voice_ends if v <= t]
+        return ends[-1] if ends else None
 
     async def send_json(self, obj: dict):
         async with self.lock:
             await self.ws.send_text(json.dumps(obj))
+
+    async def _safe_send(self, obj: dict):
+        with contextlib.suppress(Exception):  # browser may already be gone
+            await self.send_json(obj)
 
     async def send_audio(self, pcm: bytes):
         async with self.lock:
@@ -104,6 +122,22 @@ class LiveSession:
             muted = False
             stream_open = False  # audio sent since the last audio_stream_end
 
+            # Normal page: the browser only sends audio while it detects speech (client VAD gate).
+            # Comparison page: the browser sends ALL audio + speech_start/end, and the same gate is
+            # applied here (with the same ~500 ms pre-roll) so live_full can get everything.
+            server_gate = False
+            gate_open = False
+            pre_roll: deque[bytes] = deque(maxlen=5)
+
+            async def to_gated(pcm: bytes):
+                nonlocal stream_open
+                stream_open = True
+                self.audio_bytes += len(pcm)
+                await stt.send_realtime_input(audio=types.Blob(
+                    data=pcm, mime_type=f"audio/pcm;rate={STT_SAMPLE_RATE}"))
+                if "live_gated" in self.compare:
+                    self.compare["live_gated"].send_audio(pcm)
+
             async def end_stream():
                 # tells STT the speaker stopped -> finalizes the turn immediately (hybrid VAD)
                 nonlocal stream_open
@@ -111,6 +145,8 @@ class LiveSession:
                     stream_open = False
                     self.speech_end_t = time.perf_counter()
                     await stt.send_realtime_input(audio_stream_end=True)
+                    if "live_gated" in self.compare:
+                        self.compare["live_gated"].end_stream()
 
             try:
                 while True:
@@ -118,21 +154,41 @@ class LiveSession:
                     if msg["type"] == "websocket.disconnect":
                         break
                     if msg.get("bytes") is not None:
-                        # browser only sends audio while it detects speech (client VAD gate)
-                        if not muted:
-                            stream_open = True
-                            self.audio_bytes += len(msg["bytes"])
-                            await stt.send_realtime_input(audio=types.Blob(
-                                data=msg["bytes"], mime_type=f"audio/pcm;rate={STT_SAMPLE_RATE}"))
+                        pcm = msg["bytes"]
+                        if muted:
+                            continue
+                        if not server_gate:
+                            await to_gated(pcm)
+                            continue
+                        if "live_full" in self.compare:
+                            self.compare["live_full"].send_audio(pcm)
+                        if gate_open:
+                            await to_gated(pcm)
+                        else:
+                            pre_roll.append(pcm)
                     elif msg.get("text"):
-                        cmd = json.loads(msg["text"]).get("type")
-                        if cmd == "speech_start":
+                        data = json.loads(msg["text"])
+                        cmd = data.get("type")
+                        if cmd == "compare":
+                            server_gate = True
+                            await self._start_compare()
+                        elif cmd == "listen":
+                            self.listen = data.get("pipeline", "ours")
+                        elif cmd == "speech_start":
                             self.segments += 1
                             self.speech_end_t = None
+                            if server_gate:
+                                gate_open = True
+                                while pre_roll:
+                                    await to_gated(pre_roll.popleft())
                         elif cmd == "speech_end":
+                            now = time.perf_counter()
+                            self.voice_ends.append(now - data.get("silent_ms", 0) / 1000)
+                            gate_open = False
                             await end_stream()
                         elif cmd == "mute" and not muted:
                             muted = True
+                            gate_open = False
                             await end_stream()
                         elif cmd == "unmute":
                             muted = False
@@ -143,6 +199,16 @@ class LiveSession:
                 warm.cancel()
                 await self._cancel_turn()
                 self._log_session()
+                for c in self.compare.values():
+                    await c.close()
+
+    async def _start_compare(self):
+        """Comparison page asked for it: start the Live pipelines enabled in .env."""
+        enabled = [n for n, on in (("live_full", COMPARE_LIVE_FULL), ("live_gated", COMPARE_LIVE_GATED)) if on]
+        for name in enabled:
+            self.compare[name] = LiveCompare(name, self.session_id, self.send_json, self.voice_end_before,
+                                             self.send_audio, lambda n=name: self.listen == n)
+        await self.send_json({"type": "compare_info", "pipelines": enabled})
 
     async def _warmup(self):
         """Tiny LLM + TTS calls at session start so the first real turn skips connection setup."""
@@ -286,7 +352,8 @@ class LiveSession:
                         timing["first_audio"] = ms()
                         log.info("[timing] %5d ms  FIRST AUDIO SENT TO BROWSER", timing["first_audio"])
                         first = False
-                    await self.send_audio(chunk)
+                    if self.listen == "ours":  # comparison page may be listening to a Live column
+                        await self.send_audio(chunk)
 
         play_task = asyncio.create_task(player())
         all_jobs.append(play_task)
@@ -333,9 +400,15 @@ class LiveSession:
                 t.cancel()
             if reply:
                 self.history.append(model_step(reply))
-            self._log_turn(turn_no, text, reply, status, timing, meta, llm_usage, tts_usages)
+            self._log_turn(turn_no, text, reply, status, timing, meta, llm_usage, tts_usages, t0)
 
-    def _log_turn(self, turn_no, text, reply, status, timing, meta, llm_usage, tts_usages):
+    def _log_turn(self, turn_no, text, reply, status, timing, meta, llm_usage, tts_usages, t0):
+        # same reference as the Live comparison: from when the user stopped speaking (client VAD)
+        if timing.get("first_audio") is not None:
+            t_audio = t0 + timing["first_audio"] / 1000
+            voice_end = self.voice_end_before(t_audio)
+            if voice_end:
+                timing["first_audio_from_voice_end"] = int((t_audio - voice_end) * 1000)
         # interrupted calls may never report usage -> counted as {} (unknown)
         tts_usage = reduce(add_usage, tts_usages, {})
         llm_inr = cost_inr(LLM_MODEL, llm_usage)
@@ -356,6 +429,12 @@ class LiveSession:
         }
         self.turn_records.append(record)
         write_log(record)
+        # per-turn stats for the comparison page (STT so far = audio minutes sent until now)
+        stt_inr = cost_inr_minutes(STT_LIVE_MODEL, self.audio_bytes / (STT_SAMPLE_RATE * 2) / 60)
+        asyncio.create_task(self._safe_send({
+            "type": "turn_stats", "pipeline": "ours", "status": status,
+            "first_audio_ms": timing.get("first_audio_from_voice_end"),
+            "inr": record["cost_inr"]["total"], "stt_inr_so_far": round(stt_inr, 5)}))
 
 
 async def handle_live(ws: WebSocket):

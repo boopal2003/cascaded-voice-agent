@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Voice-Bot · Comparison</title>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="compare.css" />
+</head>
+<body class="compare-page">
+  <div class="compare-layout">
+    <!-- Column 1: our pipeline (the only one you hear) -->
+    <section class="col">
+      <div class="col-head">
+        <button class="listen-btn" data-listen="ours" title="Hear this one (mutes the others)"></button>
+        <b>Ours</b> <span>transcribe-live → flash-lite → flash-lite-tts · gated</span>
+      </div>
+      <div class="app">
+        <header class="top">
+          <button class="icon-btn" aria-label="Menu">
+            <svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+          </button>
+          <h1>Voice-Bot</h1>
+          <button class="icon-btn more hidden" id="moreBtn" aria-label="More">
+            <svg viewBox="0 0 24 24" class="fill"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>
+          </button>
+        </header>
+
+        <main id="chat">
+          <div class="welcome" id="welcome">
+            <h2>Comparison mode</h2>
+            <p class="hint">Press the live button and talk.<br/>Use 🔊 on a column to hear it (the others mute).<br/>Use headphones so the Live sessions don't hear the bot.</p>
+          </div>
+          <div id="messages"></div>
+        </main>
+
+        <footer class="bar" id="normalBar">
+          <button class="icon-btn" aria-label="Add">
+            <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+          <input id="textInput" type="text" placeholder="Search..." autocomplete="off" />
+          <button class="round mic" id="micBtn" aria-label="Voice input">
+            <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+          </button>
+          <button class="round send hidden" id="sendBtn" aria-label="Send">
+            <svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+          </button>
+          <button class="round live" id="liveBtn" aria-label="Live">
+            <svg viewBox="0 0 24 24"><path d="M6 10v4M9 7v10M12 4v16M15 7v10M18 10v4"/></svg>
+          </button>
+        </footer>
+
+        <footer class="bar live-bar hidden" id="liveBar">
+          <button class="round ghost" aria-label="Add">
+            <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+          <div class="orb" id="orb"></div>
+          <button class="round ghost" id="muteBtn" aria-label="Mute">
+            <svg viewBox="0 0 24 24" id="micIcon"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+          </button>
+          <button class="round ghost" id="endBtn" aria-label="End live">
+            <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </footer>
+      </div>
+      <div class="stats" data-stats="ours"></div>
+    </section>
+
+    <!-- Native Live columns are added by compare.js for the pipelines enabled in .env -->
+    <div id="cmpCols" class="cmp-cols">
+      <p class="hint muted" id="cmpHint">Start live mode to see the native Live columns.<br/>
+        (Enable <code>COMPARE_LIVE_FULL</code> / <code>COMPARE_LIVE_GATED</code> in <code>.env</code>.)</p>
+    </div>
+  </div>
+  <script>window.COMPARE = true;</script>
+  <script src="app.js"></script>
+  <script src="compare.js"></script>
+</body>
+</html>
