@@ -13,7 +13,7 @@
     <section class="col">
       <div class="col-head">
         <button class="listen-btn" data-listen="ours" title="Hear this one (mutes the others)"></button>
-        <b>Ours</b> <span>transcribe-live → flash-lite → flash-lite-tts · gated</span>
+        <b>Ours</b> <span>Sarvam_saaras:v3-realtime → flash-lite → flash-lite-tts · gated</span>
       </div>
       <div class="app">
         <header class="top">
@@ -73,6 +73,9 @@
     </div>
   </div>
   <script>window.COMPARE = true;</script>
+  <!-- Silero VAD (neural speech detection for the mic gate) -->
+  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.wasm.min.js"></script>
+  <script src="vad-silero.js"></script>
   <script src="app.js"></script>
   <script src="compare.js"></script>
 </body>

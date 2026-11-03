@@ -9,7 +9,15 @@ load_dotenv(BASE_DIR / ".env")
 
 # Models
 STT_MODEL = "gemini-3.5-transcribe"            # mic button (REST, whole clip)
-STT_LIVE_MODEL = "gemini-3.5-transcribe-live"  # live mode (WebSocket streaming)
+# Live mode STT provider: "gemini" (approach 1) | "sarvam" (approach 2)
+STT_PROVIDER = os.getenv("STT_PROVIDER", "gemini").lower()
+SARVAM_API_KEY = os.getenv("SARVAM_API_KEY")
+SARVAM_STT_MODEL = os.getenv("SARVAM_STT_MODEL", "saaras:v4")  # saaras:v4 | saaras:v3-realtime
+SARVAM_STT_MODE = os.getenv("SARVAM_STT_MODE", "codemix")  # transcribe | codemix | translit | verbatim
+# domain words to bias recognition (saaras:v4 only), comma-separated, up to 50
+SARVAM_KEYTERMS = [t.strip() for t in os.getenv(
+    "SARVAM_KEYTERMS", "blinds,curtains,wallpaper,M sand,P sand,Coimbatore").split(",") if t.strip()]
+STT_LIVE_MODEL = SARVAM_STT_MODEL if STT_PROVIDER == "sarvam" else "gemini-3.5-transcribe-live"
 LLM_MODEL = "gemini-3.5-flash-lite"
 TTS_MODEL = "gemini-3.8-flash-lite-tts"
 LIVE_MODEL = "gemini-3.8-live"  # comparison page only

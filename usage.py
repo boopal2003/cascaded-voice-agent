@@ -3,12 +3,14 @@ import json
 import os
 from datetime import datetime
 
-from config import BASE_DIR
+from config import BASE_DIR, STT_LIVE_MODEL, STT_PROVIDER
 
 PROVIDER = "gemini"
 USD_INR = float(os.getenv("USD_INR", "88"))
 LOG_DIR = BASE_DIR / "logs"
-LOG_FILE = LOG_DIR / "gemini-transcribe_flash-lite_flash-lite-tts.log"  # our pipeline (default)
+# our pipeline's log, one file per STT provider (approach)
+LOG_FILE = LOG_DIR / (f"sarvam-{STT_LIVE_MODEL.replace(':', '-')}_flash-lite_flash-lite-tts.log"
+                      if STT_PROVIDER == "sarvam" else "gemini-transcribe_flash-lite_flash-lite-tts.log")
 
 # USD per 1M tokens (Standard paid tier), from ai.google.dev/gemini-api/docs/pricing (2026-11-02).
 # TTS prices double from 2027-01-01 ($1.00 in / $12.00 out) -> update then.
@@ -21,9 +23,15 @@ PRICES = {
 LIVE_PRICES = {
     "gemini-3.8-live": {"in_text": 0.75, "in_audio": 3.00, "out_text": 4.50, "out_audio": 12.00},
 }
-# Live transcription is billed per audio minute (input + output text).
+# Live transcription is billed per audio minute (input + output text), USD.
 PRICE_PER_MIN = {
     "gemini-3.5-transcribe-live": {"in": 0.005, "out": 0.004},
+}
+# Sarvam bills in INR per hour of audio (per second): ₹30/hr STT (docs.sarvam.ai pricing, 2026-11-03).
+# saaras:v4 assumed the same ₹30/hr (not listed separately) -> verify on the Sarvam usage page.
+INR_PER_MIN = {
+    "saaras:v3-realtime": 30 / 60,
+    "saaras:v4": 30 / 60,
 }
 
 
@@ -65,6 +73,8 @@ def cost_inr(model: str, usage: dict) -> float:
 
 
 def cost_inr_minutes(model: str, minutes: float) -> float:
+    if model in INR_PER_MIN:
+        return round(minutes * INR_PER_MIN[model], 5)
     p = PRICE_PER_MIN.get(model)
     if not p:
         return 0.0

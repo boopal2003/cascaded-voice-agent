@@ -20,10 +20,9 @@ from collections import deque
 from functools import reduce
 
 from fastapi import WebSocket, WebSocketDisconnect
-from google.genai import types
 
 from config import (COMPARE_LIVE_FULL, COMPARE_LIVE_GATED, LIVE_SYSTEM, LLM_MODEL, STT_LIVE_MODEL,
-                    STT_SAMPLE_RATE, TTS_MODEL)
+                    STT_PROVIDER, STT_SAMPLE_RATE, TTS_MODEL)
 from live_compare import LiveCompare
 from llm import model_step, stream_reply, user_step
 from llm import warmup as llm_warmup
@@ -133,18 +132,17 @@ class LiveSession:
                 nonlocal stream_open
                 stream_open = True
                 self.audio_bytes += len(pcm)
-                await stt.send_realtime_input(audio=types.Blob(
-                    data=pcm, mime_type=f"audio/pcm;rate={STT_SAMPLE_RATE}"))
+                await stt.send_audio(pcm)
                 if "live_gated" in self.compare:
                     self.compare["live_gated"].send_audio(pcm)
 
             async def end_stream():
-                # tells STT the speaker stopped -> finalizes the turn immediately (hybrid VAD)
+                # tells STT the speaker stopped (Gemini: finalize now; Sarvam: its own VAD finalizes)
                 nonlocal stream_open
                 if stream_open:
                     stream_open = False
                     self.speech_end_t = time.perf_counter()
-                    await stt.send_realtime_input(audio_stream_end=True)
+                    await stt.end_utterance()
                     if "live_gated" in self.compare:
                         self.compare["live_gated"].end_stream()
 
@@ -177,6 +175,8 @@ class LiveSession:
                         elif cmd == "speech_start":
                             self.segments += 1
                             self.speech_end_t = None
+                            if not muted:
+                                await stt.start_utterance()
                             if server_gate:
                                 gate_open = True
                                 while pre_roll:
@@ -239,10 +239,11 @@ class LiveSession:
             "duration_s": round(duration_s, 1),
             "turns": len(self.turn_records),
             "models": {"stt": STT_LIVE_MODEL, "llm": LLM_MODEL, "tts": TTS_MODEL},
-            "stt": {"audio_min": round(audio_min, 3), "usage_reported": self.stt_usage_raw,
+            "stt": {"provider": STT_PROVIDER, "audio_min": round(audio_min, 3), "usage_reported": self.stt_usage_raw,
                     "vad_gate": True, "segments": self.segments,
                     # share of the open-mic time that was actually sent (and billed)
-                    "sent_ratio": round(audio_min * 60 / duration_s, 3) if duration_s else None},            "tokens": {
+                    "sent_ratio": round(audio_min * 60 / duration_s, 3) if duration_s else None},
+            "tokens": {
                 "llm": reduce(add_usage, (r["tokens"]["llm"] for r in self.turn_records), {}),
                 "tts": reduce(add_usage, (r["tokens"]["tts"] for r in self.turn_records), {}),
             },
@@ -254,38 +255,31 @@ class LiveSession:
     async def _stt_loop(self, stt):
         last_interim = None
         try:
-            while True:
-                async for r in stt.receive():
-                    if r.usage_metadata:
-                        self.stt_usage_raw = r.usage_metadata.model_dump(exclude_none=True, mode="json")
-                    sc = r.server_content
-                    if not sc:
-                        continue
-                    interim = sc.interim_input_transcription
-                    if interim and interim.text and interim.text.strip():
-                        last_interim = time.perf_counter()
-                        await self._barge_in()
-                        await self.send_json({"type": "interim", "text": interim.text})
-                    final = sc.input_transcription
-                    if final and final.text and final.text.strip():
-                        t_final = time.perf_counter()
-                        # how long STT took to finalize after the last word was seen
-                        stt_ms = int((t_final - last_interim) * 1000) if last_interim else None
-                        if stt_ms is not None:
-                            log.info("[timing] stt finalize: %d ms after last interim", stt_ms)
-                        t_end, self.speech_end_t = self.speech_end_t, None
-                        if t_end:
-                            log.info("[timing] stt final: %d ms after client speech_end",
-                                     (t_final - t_end) * 1000)
-                        last_interim = None
-                        text = final.text.strip()
-                        await self._barge_in()
-                        await self.send_json({"type": "final", "text": text})
-                        # t0 = when the user stopped (client speech_end), else the final itself
-                        t0 = t_end or t_final
-                        timing = {"stt_finalize": stt_ms, "stt_final": int((t_final - t0) * 1000)}
-                        meta = {"t0": "speech_end" if t_end else "final"}
-                        self.turn = asyncio.create_task(self._respond(text, t0, timing, meta))
+            async for kind, stt_text in stt.events():
+                self.stt_usage_raw = stt.usage or self.stt_usage_raw
+                if kind == "interim":
+                    last_interim = time.perf_counter()
+                    await self._barge_in()
+                    await self.send_json({"type": "interim", "text": stt_text})
+                elif kind == "final":
+                    t_final = time.perf_counter()
+                    # how long STT took to finalize after the last word was seen
+                    stt_ms = int((t_final - last_interim) * 1000) if last_interim else None
+                    if stt_ms is not None:
+                        log.info("[timing] stt finalize: %d ms after last interim", stt_ms)
+                    t_end, self.speech_end_t = self.speech_end_t, None
+                    if t_end:
+                        log.info("[timing] stt final: %d ms after client speech_end",
+                                 (t_final - t_end) * 1000)
+                    last_interim = None
+                    text = stt_text.strip()
+                    await self._barge_in()
+                    await self.send_json({"type": "final", "text": text})
+                    # t0 = when the user stopped (client speech_end), else the final itself
+                    t0 = t_end or t_final
+                    timing = {"stt_finalize": stt_ms, "stt_final": int((t_final - t0) * 1000)}
+                    meta = {"t0": "speech_end" if t_end else "final"}
+                    self.turn = asyncio.create_task(self._respond(text, t0, timing, meta))
         except asyncio.CancelledError:
             raise
         except Exception as e:  # session closed (e.g. 10 min limit) or API error

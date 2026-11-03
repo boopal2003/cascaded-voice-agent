@@ -10,7 +10,7 @@ Browser mic ─▶ VAD gate ──PCM (only while speaking)──▶ STT (stream
 ```
 - Every stage streams and the stages overlap. The first few words of the reply go to TTS as soon as they arrive.
 - **Barge-in:** if the user speaks while the bot is talking, the bot stops.
-- **VAD gate:** the browser only streams mic audio while the user is speaking; the STT connection stays open. That way STT isn't billed for silence or while the bot is talking.
+- **VAD gate:** the browser only streams mic audio while the user is speaking; the STT connection stays open. That way STT isn't billed for silence or while the bot is talking. Speech is detected with **Silero VAD** (neural, in the browser) so room noise doesn't hold the gate open; it falls back to a loudness check if Silero can't load.
 - **Text synced to voice:** in live mode each sentence of the reply appears on screen when its audio starts playing, as in Live.
 - **Multilingual:** language is auto-detected per message, and the bot replies in the same language (native script for Indian languages), even when the user switches mid-conversation.
 - A FastAPI backend plus a simple test UI (`test-ui/`), with a **mic** mode (record → transcribe → chat) and a **live** mode (full voice conversation).
@@ -23,11 +23,13 @@ Browser mic ─▶ VAD gate ──PCM (only while speaking)──▶ STT (stream
 | 1a | `gemini-3.5-transcribe-live` → `gemini-3.5-flash-lite` → `gemini-3.8-flash-lite-tts` (Interactions API) | ~9.5 s | 4.0–6.5 s | 4.2–5.5 s | ~₹1.3 | Tested ❌ too slow | [docs](docs/Gemini-3.5-tran-3.5-flash-lite-3.8-flash-lite-tts.md) |
 | 1b | same models, **`generate_content_stream`** for LLM + TTS | **~2.9 s** | 1.4–1.5 s | 1.2–1.5 s | ~₹1.15 | Tested ✅ | [docs](docs/Gemini-3.5-tran-3.5-flash-lite-3.8-flash-lite-tts.md) |
 | 1c | 1b + **browser VAD gate** (mic audio sent to STT only while the user speaks), warm-up, text synced to voice | **~2.2–2.4 s** | 0.85–1.4 s | 0.9–1.3 s | **~₹0.63–0.82** | Tested ✅ current | [docs](docs/Gemini-3.5-tran-3.5-flash-lite-3.8-flash-lite-tts.md) |
-| ref | `gemini-3.8-live` (native Live, for comparison) | < 1 s (expected) | n/a | n/a | ~₹1.5 (estimate; ~₹1.2 with the same gate) | Not tested | n/a |
+| 2 | **Sarvam `saaras:v3-realtime` → `saaras:v4` + keyterms, manual endpointing (Change 2)** → `gemini-3.5-flash-lite` → `gemini-3.8-flash-lite-tts` (1c with only the STT swapped) | ~3.0–3.6 s† (Change 3) | 1.3 s | ~0.8–1.0 s | **~₹0.49** | Tested ✅ current (most accurate in noise) | [docs](docs/Sarvam-saaras-v3-realtime_3.5-flash-lite_3.8-flash-lite-tts.md) |
+| ref | `gemini-3.8-live` (native Live, measured on `/comparision`) | **~0.8–1.5 s**† | n/a | n/a | **~₹1.09** (full) / ~₹1.08 (gated) | Measured ✅ | [approach 2 doc](docs/Sarvam-saaras-v3-realtime_3.5-flash-lite_3.8-flash-lite-tts.md) |
 
 \* First sound = time from the end of the user's speech (final transcript) until the bot's first audio.
 \** Time from sending text to TTS until its first audio chunk.
 \*** Total cost ÷ live-session minutes, at the `USD_INR` rate set in `.env`.
+† Measured from when the user stopped speaking (client VAD), the same reference for ours and Live on the comparison page. Earlier rows are measured from the final transcript, so they read about 0.3–0.9 s lower.
 
 ## Key findings so far
 - **Approach 1 (all Gemini):**
@@ -56,6 +58,15 @@ Browser mic ─▶ VAD gate ──PCM (only while speaking)──▶ STT (stream
 - Each column shows per-turn first-sound time (from when the user stopped speaking, the same reference for all), tokens and ₹, plus totals. Live cost uses **Google's real per-turn `usage_metadata`**, including the conversation context it re-bills every turn, not an estimate.
 - **Use headphones:** otherwise the Live sessions hear our bot's voice. Answers will differ (different model and turn-taking), so compare cost and speed, not wording. A comparison run costs about 3× a normal test.
 
+## Switching approaches
+`.env` `STT_PROVIDER=gemini` (approach 1) or `STT_PROVIDER=sarvam` (approach 2, needs `SARVAM_API_KEY`). Each writes its own log in `logs/`.
+
+- **Approach 2 vs real Live (first side-by-side test):** ours ₹0.75 vs Live ₹1.37 for the same 76 s conversation, so **about 45% cheaper**. Live is still faster (about 0.8–1.5 s vs 2.0–3.2 s to first sound). Live's cost is mostly output audio plus context re-billed every turn, so the VAD gate barely helps it.
+
+- **Approach 2 + Silero gate (noisy room):** ours ₹0.53 vs Live full ₹2.00 vs Live gated ₹1.46 for the same 65 s, so **about 64–74% cheaper**, and the only one with all transcripts correct (Live heard "M sand vs P sand" as "Samsung vs pizza"). Live is still faster: about 1.2–2.0 s vs our 3.0–3.6 s from voice end.
+
+- **Longer test (104 s, second speaker):** Live re-bills the whole conversation every turn, so its per-turn cost grew ₹0.19 → ₹0.88 (**₹2.2–2.6/min**), while ours stayed flat at **₹0.54/min**. Pause-heavy speech split turns in all three pipelines; `hangoverMs` stays 900 ms for slower speakers.
+
 ## Metrics recorded for every approach
 - Latency (ms): STT finalize, LLM first token, TTS first audio, first sound, total
 - Tokens per model (input / output / thinking)
@@ -77,6 +88,7 @@ Open http://localhost:8000.
 config.py  stt.py  llm.py  tts.py  pipeline.py  main.py  usage.py   backend (current approach)
 test-ui/                                                           test web UI
 docs/                                                              one write-up per approach
-logs/gemini-transcribe_flash-lite_flash-lite-tts.log               our pipeline (JSON lines)
+logs/gemini-transcribe_flash-lite_flash-lite-tts.log               approach 1 (JSON lines)
+logs/sarvam-<model>_flash-lite_flash-lite-tts.log                  approach 2 (one file per Sarvam model)
 logs/gemini-3.8-live_full.log / gemini-3.8-live_gated.log         native Live, comparison page only
 ```

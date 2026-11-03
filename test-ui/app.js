@@ -351,26 +351,48 @@ liveBtn.onclick = async () => {
   };
   ws.onmessage = (e) => (typeof e.data === "string" ? onLiveMessage(JSON.parse(e.data)) : playPcm(e.data));
   ws.onclose = () => endLive();
+  await loadSilero(); // ~2 MB model, loaded once (cached by the browser afterwards)
   resetVad();
   node.port.onmessage = (e) => onMicChunk(e.data);
   setOrb();
 };
 
 // ---------- client VAD gate: only stream mic audio to STT while the user speaks ----------
-// Loudness in dB above an adaptive noise floor, per 100 ms chunk. Tune here.
+// Speech detection: Silero VAD (neural, ignores room noise) per 32 ms frame; falls back to the
+// loudness check if Silero can't load. The gate itself (pre-roll, hangover, speech_start/end) is
+// the same either way. Decisions are made per 100 ms mic chunk. Tune here.
 const VAD = {
-  startDb: 12,        // dB above noise floor to count as speech
-  bargeDb: 22,        // higher threshold while the bot is talking (avoid its own echo)
-  keepDb: 7,          // lower threshold to stay "speaking" (hysteresis)
-  peakDropDb: 20,     // also silent when this far below the segment's speech peak
-  startChunks: 2,     // loud chunks in a row needed to start (200 ms)
-  hangoverMs: 900,    // silence before speech_end (600 split sentences on short pauses)
+  // Silero (speech probability 0..1, max over the chunk's frames)
+  startProb: 0.6,      // chunk counts as speech above this
+  bargeProb: 0.85,     // stricter while the bot is talking (its echo is also "speech")
+  keepProb: 0.35,      // below this a chunk counts as silence while speaking (hysteresis)
+  // loudness fallback (dB above an adaptive noise floor)
+  startDb: 12, bargeDb: 22, keepDb: 7, peakDropDb: 20, minFloorDb: 20,
+  // gate timing
+  startChunks: 2,      // speech chunks in a row needed to start (200 ms)
+  bargeChunks: 3,      // ... while the bot is talking (300 ms)
+  hangoverMs: 900,     // silence before speech_end (600 split sentences on short pauses)
   maxSegmentMs: 30000, // safety: force speech_end after this long
-  preRollChunks: 5,   // audio kept before the start trigger (500 ms incl. trigger chunks)
-  minFloorDb: 20,     // floor never goes below this (noise suppression can output ~silence)
+  preRollChunks: 5,    // audio kept before the start trigger (500 ms incl. trigger chunks)
 };
-let vad;
-function resetVad() { vad = { floor: null, speaking: false, loud: 0, silentMs: 0, preRoll: [], peak: 0, segMs: 0 }; }
+let vad, silero = null, sileroTried = false, vadChain = Promise.resolve();
+
+function resetVad() {
+  vad = { floor: null, speaking: false, loud: 0, silentMs: 0, preRoll: [], peak: 0, segMs: 0 };
+  silero?.reset();
+}
+
+async function loadSilero() {
+  if (sileroTried) return;
+  sileroTried = true;
+  try {
+    silero = await SileroVAD.load();
+    console.log("[vad] Silero VAD loaded");
+  } catch (e) {
+    silero = null;
+    console.warn("[vad] Silero unavailable, using loudness VAD:", e);
+  }
+}
 
 function chunkDb(buf) {
   const pcm = new Int16Array(buf);
@@ -386,21 +408,56 @@ const COMPARE = !!window.COMPARE || !!window.COMPARE_LIVE_FULL;
 function onMicChunk(buf) {
   if (!ws || ws.readyState !== 1 || muted) return;
   if (COMPARE) ws.send(buf);
+  // Silero inference is async: keep chunks strictly in order
+  vadChain = vadChain.then(() => gateChunk(buf)).catch((e) => console.error("[vad]", e));
+}
+
+// -> { speechStart, speechKeep, info } for this chunk
+async function classify(buf) {
+  const botTalking = sources.length > 0;
+  if (silero) {
+    let probs;
+    try {
+      probs = await silero.probs(buf);
+    } catch (e) {
+      console.warn("[vad] Silero failed, switching to loudness VAD:", e);
+      silero = null;
+      return classify(buf);
+    }
+    const p = probs.length ? Math.max(...probs) : 0;
+    return {
+      speechStart: p >= (botTalking ? VAD.bargeProb : VAD.startProb),
+      speechKeep: p >= VAD.keepProb,
+      info: `p=${p.toFixed(2)}`,
+    };
+  }
   const db = chunkDb(buf);
   if (!vad.speaking) {
     // noise floor: falls fast, rises slowly
     vad.floor = vad.floor == null ? db : db < vad.floor ? (db + vad.floor) / 2 : vad.floor * 0.98 + db * 0.02;
     vad.floor = Math.max(vad.floor, VAD.minFloorDb);
+  } else {
+    vad.peak = Math.max(vad.peak, db);
   }
-  const startThr = vad.floor + (sources.length ? VAD.bargeDb : VAD.startDb);
+  const keepThr = Math.max(vad.floor + (botTalking ? VAD.bargeDb : VAD.keepDb), vad.peak - VAD.peakDropDb);
+  return {
+    speechStart: db > vad.floor + (botTalking ? VAD.bargeDb : VAD.startDb),
+    speechKeep: db > keepThr,
+    info: `db=${db.toFixed(1)} floor=${vad.floor.toFixed(1)}`,
+  };
+}
+
+async function gateChunk(buf) {
+  if (!ws || ws.readyState !== 1 || muted) return;
+  const c = await classify(buf);
 
   if (!vad.speaking) {
     vad.preRoll.push(buf);
     if (vad.preRoll.length > VAD.preRollChunks) vad.preRoll.shift();
-    vad.loud = db > startThr ? vad.loud + 1 : 0;
-    if (vad.loud >= VAD.startChunks) {
-      vad.speaking = true; vad.silentMs = 0; vad.peak = db; vad.segMs = 0;
-      console.log(`[vad] start  db=${db.toFixed(1)} floor=${vad.floor.toFixed(1)} thr=${startThr.toFixed(1)}`);
+    vad.loud = c.speechStart ? vad.loud + 1 : 0;
+    if (vad.loud >= (sources.length ? VAD.bargeChunks : VAD.startChunks)) {
+      vad.speaking = true; vad.silentMs = 0; vad.segMs = 0; vad.peak = 0;
+      console.log(`[vad] start  ${c.info}${silero ? " (silero)" : " (loudness)"}`);
       ws.send(JSON.stringify({ type: "speech_start" }));
       if (!COMPARE) vad.preRoll.forEach((b) => ws.send(b)); // includes ~300 ms before the trigger
       vad.preRoll = [];
@@ -411,14 +468,9 @@ function onMicChunk(buf) {
 
   if (!COMPARE) ws.send(buf);
   vad.segMs += 100;
-  vad.peak = Math.max(vad.peak, db);
-  // "still speaking" must beat: floor + keep (or barge threshold while the bot talks, so its
-  // echo doesn't hold the gate open) AND be within peakDropDb of the user's own speech peak
-  const keepThr = Math.max(vad.floor + (sources.length ? VAD.bargeDb : VAD.keepDb), vad.peak - VAD.peakDropDb);
-  vad.silentMs = db > keepThr ? 0 : vad.silentMs + 100;
+  vad.silentMs = c.speechKeep ? 0 : vad.silentMs + 100;
   if (vad.silentMs >= VAD.hangoverMs || vad.segMs >= VAD.maxSegmentMs) {
-    console.log(`[vad] end    db=${db.toFixed(1)} keepThr=${keepThr.toFixed(1)} peak=${vad.peak.toFixed(1)} ` +
-      `floor=${vad.floor.toFixed(1)} seg=${vad.segMs}ms${vad.segMs >= VAD.maxSegmentMs ? " (max)" : ""}`);
+    console.log(`[vad] end    ${c.info} seg=${vad.segMs}ms${vad.segMs >= VAD.maxSegmentMs ? " (max)" : ""}`);
     vad.speaking = false; vad.loud = 0;
     // silent_ms lets the server know when the voice actually stopped (for first-sound timing)
     ws.send(JSON.stringify({ type: "speech_end", silent_ms: vad.silentMs }));

@@ -3,3 +3,4 @@ uvicorn[standard]
 python-multipart
 python-dotenv
 google-genai>=2.31.0
+sarvamai
