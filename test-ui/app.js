@@ -328,6 +328,7 @@ function onLiveMessage(msg) {
 }
 
 liveBtn.onclick = async () => {
+  window.liveStartedAt = performance.now(); // comparison page clock (cost per minute)
   normalBar.classList.add("hidden");
   liveBar.classList.remove("hidden");
   muted = false; setMuteIcon();
@@ -493,6 +494,8 @@ muteBtn.onclick = () => {
 endBtn.onclick = () => endLive();
 
 function endLive() {
+  if (window.liveStartedAt) window.liveElapsedS = (performance.now() - window.liveStartedAt) / 1000;
+  window.liveStartedAt = null; // clock stops, last value stays visible
   if (ws) { const w = ws; ws = null; w.onclose = null; w.close(); }
   stopPlayback();
   micStream?.getTracks().forEach((t) => t.stop());

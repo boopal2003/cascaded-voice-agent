@@ -22,12 +22,12 @@ from functools import reduce
 from fastapi import WebSocket, WebSocketDisconnect
 
 from config import (COMPARE_LIVE_FULL, COMPARE_LIVE_GATED, LIVE_SYSTEM, LLM_MODEL, STT_LIVE_MODEL,
-                    STT_PROVIDER, STT_SAMPLE_RATE, TTS_MODEL)
+                    STT_PROVIDER, STT_SAMPLE_RATE, TTS_MODEL, TTS_PROVIDER)
 from live_compare import LiveCompare
 from llm import model_step, stream_reply, user_step
 from llm import warmup as llm_warmup
 from stt import live_connect
-from tts import stream_speech
+from tts import SarvamPool, new_tts_turn
 from tts import warmup as tts_warmup
 from usage import add_usage, cost_inr, cost_inr_minutes, write_log
 
@@ -94,6 +94,7 @@ class LiveSession:
         self.voice_ends: list[float] = []
         # comparison page only: native Live sessions fed the same mic audio (muted)
         self.compare: dict[str, LiveCompare] = {}
+        self.tts_pool: SarvamPool | None = None
         # which pipeline the browser hears ("ours" | "live_full" | "live_gated"); others stay muted
         self.listen = "ours"
 
@@ -116,6 +117,10 @@ class LiveSession:
     # ---------- main loop ----------
     async def run(self):
         warm = asyncio.create_task(self._warmup())  # overlaps with the STT connect
+        # Sarvam TTS: keep a connected socket ready for each reply (handshake ~0.5-0.7 s)
+        if TTS_PROVIDER == "sarvam":
+            self.tts_pool = SarvamPool()
+            self.tts_pool.start()
         async with live_connect() as stt:
             stt_task = asyncio.create_task(self._stt_loop(stt))
             muted = False
@@ -201,6 +206,8 @@ class LiveSession:
                 self._log_session()
                 for c in self.compare.values():
                     await c.close()
+                if self.tts_pool:
+                    await self.tts_pool.close()
 
     async def _start_compare(self):
         """Comparison page asked for it: start the Live pipelines enabled in .env."""
@@ -313,29 +320,17 @@ class LiveSession:
         tts_usages: list[dict] = []
         status = "ok"
 
+        tts_turn = new_tts_turn(self.tts_pool)
+
         def start_tts(sentence: str):
-            # Each sentence is synthesized right away (in parallel) but played in order.
-            q: asyncio.Queue = asyncio.Queue()
+            # Synthesis starts right away (Gemini: one parallel call per sentence; Sarvam: same
+            # socket, in order); playback is always in sentence order.
             n = len(tts_usages) + 1  # chunk index
             log.info("[timing] %5d ms  tts #%d sent: %r", ms(), n, sentence)
             timing.setdefault("tts_first_sent", ms())
             u: dict = {}
             tts_usages.append(u)
-
-            async def fill():
-                first = True
-                try:
-                    async for chunk in stream_speech(sentence, u):
-                        if first:
-                            log.info("[timing] %5d ms  tts #%d first audio", ms(), n)
-                            first = False
-                        q.put_nowait(chunk)
-                except Exception:
-                    log.exception("TTS failed for: %s", sentence)
-                finally:
-                    q.put_nowait(None)
-
-            all_jobs.append(asyncio.create_task(fill()))
+            q = tts_turn.say(sentence, u, on_first=lambda: log.info("[timing] %5d ms  tts #%d first audio", ms(), n))
             tts_jobs.put_nowait(q)
 
         async def player():
@@ -392,6 +387,7 @@ class LiveSession:
         finally:
             for t in all_jobs:
                 t.cancel()
+            await tts_turn.close()
             if reply:
                 self.history.append(model_step(reply))
             self._log_turn(turn_no, text, reply, status, timing, meta, llm_usage, tts_usages, t0)

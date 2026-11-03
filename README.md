@@ -24,6 +24,8 @@ Browser mic ─▶ VAD gate ──PCM (only while speaking)──▶ STT (stream
 | 1b | same models, **`generate_content_stream`** for LLM + TTS | **~2.9 s** | 1.4–1.5 s | 1.2–1.5 s | ~₹1.15 | Tested ✅ | [docs](docs/Gemini-3.5-tran-3.5-flash-lite-3.8-flash-lite-tts.md) |
 | 1c | 1b + **browser VAD gate** (mic audio sent to STT only while the user speaks), warm-up, text synced to voice | **~2.2–2.4 s** | 0.85–1.4 s | 0.9–1.3 s | **~₹0.63–0.82** | Tested ✅ current | [docs](docs/Gemini-3.5-tran-3.5-flash-lite-3.8-flash-lite-tts.md) |
 | 2 | **Sarvam `saaras:v3-realtime` → `saaras:v4` + keyterms, manual endpointing (Change 2)** → `gemini-3.5-flash-lite` → `gemini-3.8-flash-lite-tts` (1c with only the STT swapped) | ~3.0–3.6 s† (Change 3) | 1.3 s | ~0.8–1.0 s | **~₹0.49** | Tested ✅ current (most accurate in noise) | [docs](docs/Sarvam-saaras-v3-realtime_3.5-flash-lite_3.8-flash-lite-tts.md) |
+| 3 | Sarvam `saaras:v4` → `gemini-3.5-flash-lite` → **Sarvam `bulbul:v4-flash`** (approach 2 with only the TTS swapped) | **~2.5–2.8 s**† (up to 4.2 s when the LLM is slow) | 1.1–2.7 s | **~0.4 s** | ~₹0.31–0.54 (promo price) | Tested ✅ current (voice OK) | [docs](docs/Sarvam-saaras-v4_3.5-flash-lite_Sarvam-bulbul-v4-flash.md) |
+| 4 | Sarvam `saaras:v4` → **Groq `qwen/qwen3.8-27b`** (or Cerebras `qwen-3.8-27b`), thinking off → Sarvam `bulbul:v4-flash` (approach 3 with only the LLM swapped) | **~1.8–2.5 s**† | **0.25–0.49 s** (Groq) | ~0.3–0.7 s | ~₹0.52 (list price; ₹0 LLM on Groq free tier) | Tested ⚠️ English ≈ Live, **Tamil quality bad** | [docs](docs/Sarvam-saaras-v4_groq-qwen3.8-27b_Sarvam-bulbul-v4-flash.md) |
 | ref | `gemini-3.8-live` (native Live, measured on `/comparision`) | **~0.8–1.5 s**† | n/a | n/a | **~₹1.09** (full) / ~₹1.08 (gated) | Measured ✅ | [approach 2 doc](docs/Sarvam-saaras-v3-realtime_3.5-flash-lite_3.8-flash-lite-tts.md) |
 
 \* First sound = time from the end of the user's speech (final transcript) until the bot's first audio.
@@ -59,7 +61,7 @@ Browser mic ─▶ VAD gate ──PCM (only while speaking)──▶ STT (stream
 - **Use headphones:** otherwise the Live sessions hear our bot's voice. Answers will differ (different model and turn-taking), so compare cost and speed, not wording. A comparison run costs about 3× a normal test.
 
 ## Switching approaches
-`.env` `STT_PROVIDER=gemini` (approach 1) or `STT_PROVIDER=sarvam` (approach 2, needs `SARVAM_API_KEY`). Each writes its own log in `logs/`.
+`.env` `STT_PROVIDER=gemini|sarvam`, `LLM_PROVIDER=gemini|groq|cerebras` and `TTS_PROVIDER=gemini|sarvam`: approach 1 = gemini/gemini/gemini, approach 2 = sarvam/gemini/gemini, approach 3 = sarvam/gemini/sarvam (needs `SARVAM_API_KEY`), approach 4 = sarvam/groq (or cerebras)/sarvam (needs `GROQ_API_KEY` / `CEREBRAS_API_KEY`). Optional `LLM_MODEL` and `LLM_REASONING_EFFORT` override the defaults. Each combination writes its own log in `logs/`.
 
 - **Approach 2 vs real Live (first side-by-side test):** ours ₹0.75 vs Live ₹1.37 for the same 76 s conversation, so **about 45% cheaper**. Live is still faster (about 0.8–1.5 s vs 2.0–3.2 s to first sound). Live's cost is mostly output audio plus context re-billed every turn, so the VAD gate barely helps it.
 

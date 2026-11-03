@@ -3,14 +3,17 @@ import json
 import os
 from datetime import datetime
 
-from config import BASE_DIR, STT_LIVE_MODEL, STT_PROVIDER
+from config import (BASE_DIR, LLM_MODEL, LLM_PROVIDER, SARVAM_TTS_INR_PER_1K_CHARS, STT_LIVE_MODEL,
+                    STT_PROVIDER, TTS_MODEL, TTS_PROVIDER)
 
 PROVIDER = "gemini"
 USD_INR = float(os.getenv("USD_INR", "88"))
 LOG_DIR = BASE_DIR / "logs"
-# our pipeline's log, one file per STT provider (approach)
-LOG_FILE = LOG_DIR / (f"sarvam-{STT_LIVE_MODEL.replace(':', '-')}_flash-lite_flash-lite-tts.log"
-                      if STT_PROVIDER == "sarvam" else "gemini-transcribe_flash-lite_flash-lite-tts.log")
+# our pipeline's log, one file per STT + TTS combination (approach)
+_STT_PART = f"sarvam-{STT_LIVE_MODEL.replace(':', '-')}" if STT_PROVIDER == "sarvam" else "gemini-transcribe"
+_LLM_PART = "flash-lite" if LLM_PROVIDER == "gemini" else f"{LLM_PROVIDER}-{LLM_MODEL.split('/')[-1]}"
+_TTS_PART = f"sarvam-{TTS_MODEL.replace(':', '-')}" if TTS_PROVIDER == "sarvam" else "flash-lite-tts"
+LOG_FILE = LOG_DIR / f"{_STT_PART}_{_LLM_PART}_{_TTS_PART}.log"
 
 # USD per 1M tokens (Standard paid tier), from ai.google.dev/gemini-api/docs/pricing (2026-11-02).
 # TTS prices double from 2027-01-01 ($1.00 in / $12.00 out) -> update then.
@@ -18,6 +21,14 @@ PRICES = {
     "gemini-3.5-flash-lite": {"in": 0.30, "out": 2.50},       # out includes thinking
     "gemini-3.5-transcribe": {"in": 2.00, "out": 12.00},
     "gemini-3.8-flash-lite-tts": {"in": 0.50, "out": 6.00},
+    # Groq (console.groq.com/docs/models, 2026-11-03). Our key is on the free tier -> real cost ₹0,
+    # list price logged so it compares with a paid setup.
+    "qwen/qwen3.8-27b": {"in": 0.80, "out": 4.00},
+    "openai/gpt-oss-120b": {"in": 0.15, "out": 0.60},
+    "openai/gpt-oss-20b": {"in": 0.075, "out": 0.30},
+    # Cerebras pay-as-you-go (inference-docs.cerebras.ai model pages, 2026-11-03)
+    "qwen-3.8-27b": {"in": 0.99, "out": 1.49},
+    "gpt-oss-120b": {"in": 0.35, "out": 0.75},
 }
 # Native Live (comparison only), USD per 1M tokens by modality. Thinking billed as output text.
 LIVE_PRICES = {
@@ -64,6 +75,8 @@ def add_usage(a: dict, b: dict) -> dict:
 
 
 def cost_inr(model: str, usage: dict) -> float:
+    if model.startswith("bulbul") and usage:  # Sarvam TTS: billed per character, in INR
+        return round(usage.get("chars", 0) / 1000 * SARVAM_TTS_INR_PER_1K_CHARS, 5)
     p = PRICES.get(model)
     if not p or not usage:
         return 0.0

@@ -11,19 +11,36 @@ function cmpStats(name) {
   return box || null;
 }
 
+// live session clock (set by app.js when live mode starts / ends) -> cost per minute
+function liveSeconds() {
+  const s = window.liveStartedAt;
+  if (!s) return window.liveElapsedS || 0;
+  return (performance.now() - s) / 1000;
+}
+
+function fmtTime(sec) {
+  const m = Math.floor(sec / 60), s = Math.floor(sec % 60);
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+const lastStats = {}; // name -> [turns, extraInr], re-rendered every second for the clock
+
 function renderStats(name, turns, extraInr = 0) {
+  lastStats[name] = [turns, extraInr];
   const box = cmpStats(name);
   if (!box) return;
-  const firsts = turns.map((t) => t.first_audio_ms).filter((v) => v != null);
-  const avg = firsts.length ? (firsts.reduce((a, b) => a + b, 0) / firsts.length / 1000).toFixed(2) + " s" : "–";
   const total = turns.reduce((a, t) => a + (t.inr || 0), 0) + extraInr;
   const last = turns[turns.length - 1];
+  const sec = liveSeconds();
+  const perMin = sec >= 5 ? `₹${(total / (sec / 60)).toFixed(2)}/min` : "";
   box.innerHTML =
     `<div><span>turns</span><b>${turns.length}</b></div>` +
     `<div><span>last first sound</span><b>${last && last.first_audio_ms != null ? (last.first_audio_ms / 1000).toFixed(2) + " s" : "–"}</b></div>` +
-    `<div><span>avg first sound</span><b>${avg}</b></div>` +
-    `<div><span>total</span><b>₹${total.toFixed(3)}</b></div>`;
+    `<div><span>live time</span><b>${fmtTime(sec)}</b></div>` +
+    `<div><span>total</span><b>₹${total.toFixed(3)}</b><small>${perMin}</small></div>`;
 }
+
+setInterval(() => { for (const [n, [t, x]] of Object.entries(lastStats)) renderStats(n, t, x); }, 1000);
 
 function cmpColumn(name) {
   if (cmp[name]) return cmp[name];

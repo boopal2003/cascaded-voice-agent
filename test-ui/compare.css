@@ -72,3 +72,4 @@ body.compare-page { background: #eef0f3; overflow: hidden; }
 }
 .listen-btn svg { width: 16px; height: 16px; }
 .listen-btn.on { background: #fdeee0; border-color: #f4c9a4; color: #c4621c; }
+.stats small { font-size: 11px; color: #888; }
