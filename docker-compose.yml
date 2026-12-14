@@ -1,0 +1,31 @@
+# Voice agent + Caddy (automatic HTTPS; the browser mic needs https).
+# DOMAIN comes from .env, e.g. DOMAIN=13-233-10-20.sslip.io
+services:
+  voice:
+    build: .
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ./logs:/app/logs
+    expose:
+      - "8000"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - voice
+
+volumes:
+  caddy_data:
+  caddy_config:

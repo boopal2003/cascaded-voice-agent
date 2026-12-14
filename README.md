@@ -91,6 +91,8 @@ uvicorn main:app --reload --port 8000
 ```
 Open http://localhost:8000 (the mic needs `localhost` or https). Use headphones so the bot doesn't hear itself.
 
+To deploy on a server with Docker and automatic HTTPS, see [DEPLOY.md](DEPLOY.md).
+
 Each session writes JSON-lines logs (latency, tokens, cost, transcripts) to `logs/`, which is git-ignored.
 
 ## Repo layout
