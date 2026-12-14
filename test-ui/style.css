@@ -29,8 +29,8 @@ svg.fill { fill: currentColor; stroke: none; }
 /* Chat area */
 main { flex: 1; overflow-y: auto; padding: 8px 16px 16px; display: flex; flex-direction: column; }
 .welcome { margin: auto; text-align: center; }
-.welcome .bird { width: 90px; height: 76px; stroke: url(#gold); }
 .welcome h2 { font-size: 28px; font-weight: 400; margin-top: 10px; }
+.welcome .hint { font-size: 13px; color: #888; margin-top: 8px; line-height: 1.5; }
 
 #messages { display: flex; flex-direction: column; gap: 14px; }
 .msg-user {
