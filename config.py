@@ -7,7 +7,7 @@ from google import genai
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 
-# Models
+# Models: these .env values are the DEFAULT stack; the UI dropdowns can pick another per session (see bottom)
 STT_MODEL = "gemini-3.5-transcribe"            # mic button (REST, whole clip)
 # Live mode STT provider: "gemini" (approach 1) | "sarvam" (approach 2)
 STT_PROVIDER = os.getenv("STT_PROVIDER", "gemini").lower()
@@ -22,10 +22,6 @@ STT_LIVE_MODEL = SARVAM_STT_MODEL if STT_PROVIDER == "sarvam" else "gemini-3.5-t
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "gemini").lower()
 _LLM_DEFAULTS = {"gemini": "gemini-3.5-flash-lite", "groq": "qwen/qwen3.8-27b", "cerebras": "qwen-3.8-27b"}
 LLM_MODEL = os.getenv("LLM_MODEL") or _LLM_DEFAULTS[LLM_PROVIDER]
-LLM_API_BASE = {"groq": "https://api.groq.com/openai/v1", "cerebras": "https://api.cerebras.ai/v1"}.get(LLM_PROVIDER)
-LLM_API_KEY = os.getenv(f"{LLM_PROVIDER.upper()}_API_KEY")
-# Groq / Cerebras: "none" turns Qwen's thinking off (on by default = ~2 s more); gpt-oss can't go below "low"
-LLM_REASONING_EFFORT = os.getenv("LLM_REASONING_EFFORT") or ("low" if "gpt-oss" in LLM_MODEL else "none")
 # TTS provider: "gemini" (gemini-3.8-flash-lite-tts) | "sarvam" (Bulbul, approach 3)
 TTS_PROVIDER = os.getenv("TTS_PROVIDER", "gemini").lower()
 SARVAM_TTS_MODEL = os.getenv("SARVAM_TTS_MODEL", "bulbul:v4-flash")
@@ -65,3 +61,101 @@ LIVE_SYSTEM = (
 )
 
 client = genai.Client(api_key=os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY"))
+
+
+# ---------- model stack chosen per live session (UI dropdowns); .env above = the default selection ----------
+from dataclasses import dataclass, replace  # noqa: E402
+
+LLM_API_BASES = {"groq": "https://api.groq.com/openai/v1", "cerebras": "https://api.cerebras.ai/v1"}
+_KEYS = {"gemini": os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY"), "sarvam": SARVAM_API_KEY,
+         "groq": os.getenv("GROQ_API_KEY"), "cerebras": os.getenv("CEREBRAS_API_KEY")}
+
+
+def api_key(provider: str) -> str | None:
+    return _KEYS.get(provider)
+
+
+# id = "provider:model" (model may itself contain ":" or "/")
+STT_OPTIONS = [("sarvam:saaras:v4", "Sarvam saaras:v4"),
+               ("sarvam:saaras:v3-realtime", "Sarvam saaras:v3-realtime"),
+               ("gemini:gemini-3.5-transcribe-live", "Gemini 3.5 transcribe-live")]
+LLM_OPTIONS = [("gemini:gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"),
+               ("groq:qwen/qwen3.8-27b", "Groq · Qwen 3.8 27B"),
+               ("groq:openai/gpt-oss-120b", "Groq · gpt-oss-120b"),
+               ("groq:openai/gpt-oss-20b", "Groq · gpt-oss-20b"),
+               ("cerebras:qwen-3.8-27b", "Cerebras · Qwen 3.8 27B"),
+               ("cerebras:gpt-oss-120b", "Cerebras · gpt-oss-120b")]
+TTS_OPTIONS = [("sarvam:bulbul:v4-flash", "Sarvam Bulbul v4-flash"),
+               ("gemini:gemini-3.8-flash-lite-tts", "Gemini 3.8 Flash-Lite TTS")]
+VOICES = {
+    # bulbul:v4-flash: the only Tamil voices are male; the female ones speak Tamil with an accent
+    "sarvam": ["ritu_hi_conversation", "simran_en_conversation", "aravind_ta_ads", "aravind_ta_suspense",
+               "gokul_ta_narration", "vijay_ta_narration"],
+    "gemini": ["Kore", "Puck", "Charon", "Aoede", "Leda", "Zephyr"],
+}
+PRESETS = [
+    ("1c", "1c · all Gemini", "gemini:gemini-3.5-transcribe-live", "gemini:gemini-3.5-flash-lite",
+     "gemini:gemini-3.8-flash-lite-tts"),
+    ("2", "2 · Sarvam STT + Gemini", "sarvam:saaras:v4", "gemini:gemini-3.5-flash-lite",
+     "gemini:gemini-3.8-flash-lite-tts"),
+    ("3", "3 · Sarvam + Flash-Lite + Bulbul", "sarvam:saaras:v4", "gemini:gemini-3.5-flash-lite",
+     "sarvam:bulbul:v4-flash"),
+    ("4", "4 · Sarvam + Groq + Bulbul", "sarvam:saaras:v4", "groq:qwen/qwen3.8-27b", "sarvam:bulbul:v4-flash"),
+]
+
+
+@dataclass(frozen=True)
+class Stack:
+    stt_provider: str
+    stt_model: str
+    llm_provider: str
+    llm_model: str
+    tts_provider: str
+    tts_model: str
+    tts_voice: str
+
+    @property
+    def llm_reasoning(self) -> str | None:
+        # Groq / Cerebras: "none" turns Qwen's thinking off; gpt-oss can't go below "low"
+        if self.llm_provider == "gemini":
+            return None
+        return os.getenv("LLM_REASONING_EFFORT") or ("low" if "gpt-oss" in self.llm_model else "none")
+
+    def ids(self) -> dict:
+        return {"stt": f"{self.stt_provider}:{self.stt_model}", "llm": f"{self.llm_provider}:{self.llm_model}",
+                "tts": f"{self.tts_provider}:{self.tts_model}", "voice": self.tts_voice}
+
+
+DEFAULT_STACK = Stack(STT_PROVIDER, STT_LIVE_MODEL, LLM_PROVIDER, LLM_MODEL, TTS_PROVIDER, TTS_MODEL,
+                      SARVAM_TTS_SPEAKER if TTS_PROVIDER == "sarvam" else TTS_VOICE)
+
+
+def _split(option_id: str, options: list) -> tuple[str, str] | None:
+    if option_id in {o[0] for o in options}:
+        provider, model = option_id.split(":", 1)
+        return provider, model
+    return None
+
+
+def stack_from(params) -> Stack:
+    """Stack from UI choices ({"stt", "llm", "tts", "voice"} ids); anything missing/unknown -> .env default."""
+    s = DEFAULT_STACK
+    if p := _split(params.get("stt") or "", STT_OPTIONS):
+        s = replace(s, stt_provider=p[0], stt_model=p[1])
+    if p := _split(params.get("llm") or "", LLM_OPTIONS):
+        s = replace(s, llm_provider=p[0], llm_model=p[1])
+    if p := _split(params.get("tts") or "", TTS_OPTIONS):
+        voice = params.get("voice")
+        if voice not in VOICES[p[0]]:
+            voice = DEFAULT_STACK.tts_voice if p[0] == DEFAULT_STACK.tts_provider else VOICES[p[0]][0]
+        s = replace(s, tts_provider=p[0], tts_model=p[1], tts_voice=voice)
+    return s
+
+
+def stack_options() -> dict:
+    """Everything the UI dropdowns need (options with key availability, voices, presets, default)."""
+    opt = lambda options: [{"id": i, "label": label, "enabled": bool(api_key(i.split(":", 1)[0]))}
+                           for i, label in options]
+    return {"stt": opt(STT_OPTIONS), "llm": opt(LLM_OPTIONS), "tts": opt(TTS_OPTIONS), "voices": VOICES,
+            "presets": [{"id": i, "label": label, "stt": a, "llm": b, "tts": c} for i, label, a, b, c in PRESETS],
+            "default": DEFAULT_STACK.ids()}

@@ -1,6 +1,7 @@
-"""Live mode: browser mic -> transcribe-live -> flash-lite -> flash-lite-tts -> browser speaker.
+"""Live mode: browser mic -> STT -> LLM -> TTS -> browser speaker.
 
-Protocol on WS /live
+Protocol on WS /live?stt=<id>&llm=<id>&tts=<id>&voice=<name>  (model stack from the UI dropdowns;
+missing / unknown -> .env default, see config.stack_from)
   browser -> server : binary = PCM16 mono 16 kHz chunks (~100 ms), only while the user speaks
                       text   = {"type": "speech_start"|"speech_end"|"mute"|"unmute"}
   server -> browser : binary = PCM16 mono 24 kHz TTS audio
@@ -21,15 +22,14 @@ from functools import reduce
 
 from fastapi import WebSocket, WebSocketDisconnect
 
-from config import (COMPARE_LIVE_FULL, COMPARE_LIVE_GATED, LIVE_SYSTEM, LLM_MODEL, STT_LIVE_MODEL,
-                    STT_PROVIDER, STT_SAMPLE_RATE, TTS_MODEL, TTS_PROVIDER)
+from config import COMPARE_LIVE_FULL, COMPARE_LIVE_GATED, LIVE_SYSTEM, STT_SAMPLE_RATE, Stack, stack_from
 from live_compare import LiveCompare
 from llm import model_step, stream_reply, user_step
 from llm import warmup as llm_warmup
 from stt import live_connect
 from tts import SarvamPool, new_tts_turn
 from tts import warmup as tts_warmup
-from usage import add_usage, cost_inr, cost_inr_minutes, write_log
+from usage import add_usage, cost_inr, cost_inr_minutes, log_name, write_log
 
 log = logging.getLogger("live")
 
@@ -75,8 +75,10 @@ def split_sentences(buf: str) -> tuple[list[str], str]:
 
 
 class LiveSession:
-    def __init__(self, ws: WebSocket):
+    def __init__(self, ws: WebSocket, stack: Stack):
         self.ws = ws
+        self.stack = stack
+        self.log_name = log_name(stack)  # one log file per STT + LLM + TTS combination
         self.history: list[dict] = []
         self.turn: asyncio.Task | None = None
         self.lock = asyncio.Lock()
@@ -118,10 +120,12 @@ class LiveSession:
     async def run(self):
         warm = asyncio.create_task(self._warmup())  # overlaps with the STT connect
         # Sarvam TTS: keep a connected socket ready for each reply (handshake ~0.5-0.7 s)
-        if TTS_PROVIDER == "sarvam":
-            self.tts_pool = SarvamPool()
+        if self.stack.tts_provider == "sarvam":
+            self.tts_pool = SarvamPool(self.stack.tts_model)
             self.tts_pool.start()
-        async with live_connect() as stt:
+        log.info("stack: %s", self.stack.ids())
+        await self.send_json({"type": "stack", **self.stack.ids()})
+        async with live_connect(self.stack) as stt:
             stt_task = asyncio.create_task(self._stt_loop(stt))
             muted = False
             stream_open = False  # audio sent since the last audio_stream_end
@@ -222,13 +226,15 @@ class LiveSession:
         t0 = time.perf_counter()
         llm_u, tts_u = {}, {}
         try:
-            await asyncio.gather(llm_warmup(llm_u), tts_warmup(tts_u))
-            llm_inr, tts_inr = cost_inr(LLM_MODEL, llm_u), cost_inr(TTS_MODEL, tts_u)
+            await asyncio.gather(llm_warmup(llm_u, self.stack), tts_warmup(tts_u, self.stack))
+            llm_inr = cost_inr(self.stack.llm_model, llm_u)
+            tts_inr = cost_inr(self.stack.tts_model, tts_u)
             ms = int((time.perf_counter() - t0) * 1000)
             log.info("[timing] warm-up done in %d ms", ms)
             write_log({"type": "warmup", "session": self.session_id, "ms": {"total": ms},
                        "tokens": {"llm": llm_u, "tts": tts_u},
-                       "cost_inr": {"llm": llm_inr, "tts": tts_inr, "total": round(llm_inr + tts_inr, 5)}})
+                       "cost_inr": {"llm": llm_inr, "tts": tts_inr, "total": round(llm_inr + tts_inr, 5)}},
+                      self.log_name)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -236,7 +242,7 @@ class LiveSession:
 
     def _log_session(self):
         audio_min = self.audio_bytes / (STT_SAMPLE_RATE * 2) / 60
-        stt_inr = cost_inr_minutes(STT_LIVE_MODEL, audio_min)
+        stt_inr = cost_inr_minutes(self.stack.stt_model, audio_min)
         turns_inr = sum(r["cost_inr"]["total"] for r in self.turn_records)
         firsts = [r["ms"]["first_audio"] for r in self.turn_records if r["ms"].get("first_audio")]
         duration_s = time.perf_counter() - self.started
@@ -245,8 +251,9 @@ class LiveSession:
             "session": self.session_id,
             "duration_s": round(duration_s, 1),
             "turns": len(self.turn_records),
-            "models": {"stt": STT_LIVE_MODEL, "llm": LLM_MODEL, "tts": TTS_MODEL},
-            "stt": {"provider": STT_PROVIDER, "audio_min": round(audio_min, 3), "usage_reported": self.stt_usage_raw,
+            "models": {"stt": self.stack.stt_model, "llm": self.stack.llm_model, "tts": self.stack.tts_model,
+                       "voice": self.stack.tts_voice},
+            "stt": {"provider": self.stack.stt_provider, "audio_min": round(audio_min, 3), "usage_reported": self.stt_usage_raw,
                     "vad_gate": True, "segments": self.segments,
                     # share of the open-mic time that was actually sent (and billed)
                     "sent_ratio": round(audio_min * 60 / duration_s, 3) if duration_s else None},
@@ -257,7 +264,7 @@ class LiveSession:
             "cost_inr": {"stt": stt_inr, "turns": round(turns_inr, 5),
                          "total": round(stt_inr + turns_inr, 5)},
             "avg_first_audio_ms": int(sum(firsts) / len(firsts)) if firsts else None,
-        })
+        }, self.log_name)
 
     async def _stt_loop(self, stt):
         last_interim = None
@@ -320,7 +327,7 @@ class LiveSession:
         tts_usages: list[dict] = []
         status = "ok"
 
-        tts_turn = new_tts_turn(self.tts_pool)
+        tts_turn = new_tts_turn(self.stack, self.tts_pool)
 
         def start_tts(sentence: str):
             # Synthesis starts right away (Gemini: one parallel call per sentence; Sarvam: same
@@ -350,7 +357,7 @@ class LiveSession:
             await self.send_json({"type": "bot_start"})
             buf = ""
             first_sent = False
-            async for delta in stream_reply(self.history, LIVE_SYSTEM, llm_usage):
+            async for delta in stream_reply(self.history, LIVE_SYSTEM, llm_usage, self.stack):
                 if not reply:
                     timing["llm_first_token"] = ms()
                     log.info("[timing] %5d ms  llm first token", timing["llm_first_token"])
@@ -401,8 +408,8 @@ class LiveSession:
                 timing["first_audio_from_voice_end"] = int((t_audio - voice_end) * 1000)
         # interrupted calls may never report usage -> counted as {} (unknown)
         tts_usage = reduce(add_usage, tts_usages, {})
-        llm_inr = cost_inr(LLM_MODEL, llm_usage)
-        tts_inr = cost_inr(TTS_MODEL, tts_usage)
+        llm_inr = cost_inr(self.stack.llm_model, llm_usage)
+        tts_inr = cost_inr(self.stack.tts_model, tts_usage)
         record = {
             "type": "live_turn",
             "session": self.session_id,
@@ -418,9 +425,9 @@ class LiveSession:
             "cost_inr": {"llm": llm_inr, "tts": tts_inr, "total": round(llm_inr + tts_inr, 5)},
         }
         self.turn_records.append(record)
-        write_log(record)
+        write_log(record, self.log_name)
         # per-turn stats for the comparison page (STT so far = audio minutes sent until now)
-        stt_inr = cost_inr_minutes(STT_LIVE_MODEL, self.audio_bytes / (STT_SAMPLE_RATE * 2) / 60)
+        stt_inr = cost_inr_minutes(self.stack.stt_model, self.audio_bytes / (STT_SAMPLE_RATE * 2) / 60)
         asyncio.create_task(self._safe_send({
             "type": "turn_stats", "pipeline": "ours", "status": status,
             "first_audio_ms": timing.get("first_audio_from_voice_end"),
@@ -430,7 +437,7 @@ class LiveSession:
 async def handle_live(ws: WebSocket):
     await ws.accept()
     try:
-        await LiveSession(ws).run()
+        await LiveSession(ws, stack_from(ws.query_params)).run()
     except Exception as e:
         log.exception("live session failed")
         with contextlib.suppress(Exception):

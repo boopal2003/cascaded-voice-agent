@@ -61,7 +61,9 @@ Browser mic ─▶ VAD gate ──PCM (only while speaking)──▶ STT (stream
 - **Use headphones:** otherwise the Live sessions hear our bot's voice. Answers will differ (different model and turn-taking), so compare cost and speed, not wording. A comparison run costs about 3× a normal test.
 
 ## Switching approaches
-`.env` `STT_PROVIDER=gemini|sarvam`, `LLM_PROVIDER=gemini|groq|cerebras` and `TTS_PROVIDER=gemini|sarvam`: approach 1 = gemini/gemini/gemini, approach 2 = sarvam/gemini/gemini, approach 3 = sarvam/gemini/sarvam (needs `SARVAM_API_KEY`), approach 4 = sarvam/groq (or cerebras)/sarvam (needs `GROQ_API_KEY` / `CEREBRAS_API_KEY`). Optional `LLM_MODEL` and `LLM_REASONING_EFFORT` override the defaults. Each combination writes its own log in `logs/`.
+**From the UI (no restart):** both pages (`/` and `/comparision`) have dropdowns for **Approach** (presets 1c / 2 / 3 / 4) and **STT / LLM / TTS / Voice**, so any mix can be picked. The choice is sent when live mode starts and stays fixed for that session (end live, change, start again). Normal chat and the speaker icon use the selected LLM / TTS too. Providers without an API key in `.env` show as disabled. Each combination still writes its own log in `logs/`, and costs use the selected models' prices.
+
+**Defaults (`.env`, what the dropdowns start with):** `STT_PROVIDER=gemini|sarvam`, `LLM_PROVIDER=gemini|groq|cerebras` and `TTS_PROVIDER=gemini|sarvam`: approach 1 = gemini/gemini/gemini, approach 2 = sarvam/gemini/gemini, approach 3 = sarvam/gemini/sarvam (needs `SARVAM_API_KEY`), approach 4 = sarvam/groq (or cerebras)/sarvam (needs `GROQ_API_KEY` / `CEREBRAS_API_KEY`). Optional `LLM_MODEL` and `LLM_REASONING_EFFORT` override the defaults. Each combination writes its own log in `logs/`.
 
 - **Approach 2 vs real Live (first side-by-side test):** ours ₹0.75 vs Live ₹1.37 for the same 76 s conversation, so **about 45% cheaper**. Live is still faster (about 0.8–1.5 s vs 2.0–3.2 s to first sound). Live's cost is mostly output audio plus context re-billed every turn, so the VAD gate barely helps it.
 

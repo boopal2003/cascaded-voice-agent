@@ -3,17 +3,22 @@ import json
 import os
 from datetime import datetime
 
-from config import (BASE_DIR, LLM_MODEL, LLM_PROVIDER, SARVAM_TTS_INR_PER_1K_CHARS, STT_LIVE_MODEL,
-                    STT_PROVIDER, TTS_MODEL, TTS_PROVIDER)
+from config import BASE_DIR, DEFAULT_STACK, SARVAM_TTS_INR_PER_1K_CHARS, Stack
 
 PROVIDER = "gemini"
 USD_INR = float(os.getenv("USD_INR", "88"))
 LOG_DIR = BASE_DIR / "logs"
-# our pipeline's log, one file per STT + TTS combination (approach)
-_STT_PART = f"sarvam-{STT_LIVE_MODEL.replace(':', '-')}" if STT_PROVIDER == "sarvam" else "gemini-transcribe"
-_LLM_PART = "flash-lite" if LLM_PROVIDER == "gemini" else f"{LLM_PROVIDER}-{LLM_MODEL.split('/')[-1]}"
-_TTS_PART = f"sarvam-{TTS_MODEL.replace(':', '-')}" if TTS_PROVIDER == "sarvam" else "flash-lite-tts"
-LOG_FILE = LOG_DIR / f"{_STT_PART}_{_LLM_PART}_{_TTS_PART}.log"
+
+
+def log_name(stack: Stack) -> str:
+    """Our pipeline's log file, one per STT + LLM + TTS combination (approach)."""
+    stt = f"sarvam-{stack.stt_model.replace(':', '-')}" if stack.stt_provider == "sarvam" else "gemini-transcribe"
+    llm = "flash-lite" if stack.llm_provider == "gemini" else f"{stack.llm_provider}-{stack.llm_model.split('/')[-1]}"
+    tts = f"sarvam-{stack.tts_model.replace(':', '-')}" if stack.tts_provider == "sarvam" else "flash-lite-tts"
+    return f"{stt}_{llm}_{tts}.log"
+
+
+LOG_FILE = LOG_DIR / log_name(DEFAULT_STACK)
 
 # USD per 1M tokens (Standard paid tier), from ai.google.dev/gemini-api/docs/pricing (2026-11-02).
 # TTS prices double from 2027-01-01 ($1.00 in / $12.00 out) -> update then.

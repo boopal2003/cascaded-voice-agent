@@ -3,7 +3,7 @@ import json
 import httpx
 from google.genai import types
 
-from config import LLM_API_BASE, LLM_API_KEY, LLM_MODEL, LLM_PROVIDER, LLM_REASONING_EFFORT, client
+from config import DEFAULT_STACK, LLM_API_BASES, Stack, api_key, client
 from usage import usage_of_gc
 
 # Gemini: generate_content_stream: ~1.2 s first token vs ~5 s on the Interactions API (see docs, Change 5)
@@ -20,15 +20,14 @@ def model_step(text: str) -> dict:
     return {"role": "model", "parts": [{"text": text}]}
 
 
-_http: httpx.AsyncClient | None = None
+_http: dict[str, httpx.AsyncClient] = {}  # one kept-alive connection per provider
 
 
-def _client() -> httpx.AsyncClient:
-    global _http
-    if _http is None:
-        _http = httpx.AsyncClient(base_url=LLM_API_BASE, timeout=30,
-                                  headers={"Authorization": f"Bearer {LLM_API_KEY}"})
-    return _http
+def _client(provider: str) -> httpx.AsyncClient:
+    if provider not in _http:
+        _http[provider] = httpx.AsyncClient(base_url=LLM_API_BASES[provider], timeout=30,
+                                            headers={"Authorization": f"Bearer {api_key(provider)}"})
+    return _http[provider]
 
 
 def _openai_messages(history: list[dict], system: str) -> list[dict]:
@@ -45,28 +44,28 @@ def _usage_of_openai(u: dict) -> dict:
             "total": u.get("total_tokens") or 0}
 
 
-async def warmup(usage: dict | None = None):
+async def warmup(usage: dict | None = None, stack: Stack = DEFAULT_STACK):
     """Open the HTTP connection before the first real turn.
     Gemini: 1-token call. Groq / Cerebras: free GET /models (no tokens)."""
-    if LLM_PROVIDER != "gemini":
-        await _client().get("/models")
+    if stack.llm_provider != "gemini":
+        await _client(stack.llm_provider).get("/models")
         return
     r = await client.aio.models.generate_content(
-        model=LLM_MODEL, contents="hi",
+        model=stack.llm_model, contents="hi",
         config=types.GenerateContentConfig(
             max_output_tokens=1, thinking_config=types.ThinkingConfig(thinking_level="MINIMAL")))
     if usage is not None:
         usage.update(usage_of_gc(r.usage_metadata))
 
 
-async def _openai_stream(history: list[dict], system: str, usage: dict | None):
-    body = {"model": LLM_MODEL, "messages": _openai_messages(history, system), "stream": True,
+async def _openai_stream(history: list[dict], system: str, usage: dict | None, stack: Stack):
+    body = {"model": stack.llm_model, "messages": _openai_messages(history, system), "stream": True,
             "stream_options": {"include_usage": True}}
-    if LLM_REASONING_EFFORT:
-        body["reasoning_effort"] = LLM_REASONING_EFFORT  # "none" = no thinking (Qwen), "low" for gpt-oss
-    async with _client().stream("POST", "/chat/completions", json=body) as r:
+    if stack.llm_reasoning:
+        body["reasoning_effort"] = stack.llm_reasoning  # "none" = no thinking (Qwen), "low" for gpt-oss
+    async with _client(stack.llm_provider).stream("POST", "/chat/completions", json=body) as r:
         if r.status_code != 200:
-            raise RuntimeError(f"{LLM_PROVIDER} {r.status_code}: {(await r.aread())[:300]!r}")
+            raise RuntimeError(f"{stack.llm_provider} {r.status_code}: {(await r.aread())[:300]!r}")
         async for line in r.aiter_lines():
             if not line.startswith("data: ") or line == "data: [DONE]":
                 continue
@@ -80,11 +79,12 @@ async def _openai_stream(history: list[dict], system: str, usage: dict | None):
                     yield text
 
 
-async def stream_reply(history: list[dict], system: str, usage: dict | None = None):
-    """Yield text deltas from the configured LLM (LLM_PROVIDER), with thinking off / minimal.
+async def stream_reply(history: list[dict], system: str, usage: dict | None = None,
+                       stack: Stack = DEFAULT_STACK):
+    """Yield text deltas from the stack's LLM, with thinking off / minimal.
     If `usage` is given it is filled with token counts."""
-    if LLM_PROVIDER != "gemini":
-        async for text in _openai_stream(history, system, usage):
+    if stack.llm_provider != "gemini":
+        async for text in _openai_stream(history, system, usage, stack):
             yield text
         return
     config = types.GenerateContentConfig(
@@ -92,7 +92,7 @@ async def stream_reply(history: list[dict], system: str, usage: dict | None = No
         thinking_config=types.ThinkingConfig(thinking_level="MINIMAL"),
     )
     async for r in await client.aio.models.generate_content_stream(
-            model=LLM_MODEL, contents=history, config=config):
+            model=stack.llm_model, contents=history, config=config):
         if usage is not None and r.usage_metadata:
             usage.update(usage_of_gc(r.usage_metadata))  # cumulative, last one wins
         if r.text:

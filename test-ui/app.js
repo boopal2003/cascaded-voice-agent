@@ -109,7 +109,7 @@ async function send() {
     const res = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ messages: history }),
+      body: JSON.stringify({ messages: history, llm: window.getStack?.().llm }),
     });
     const reader = res.body.getReader(), dec = new TextDecoder();
     let buf = "";
@@ -136,7 +136,8 @@ let currentAudio = null;
 async function speak(text, btn) {
   if (currentAudio) { currentAudio.pause(); currentAudio = null; document.querySelectorAll(".mini.playing").forEach((b) => b.classList.remove("playing")); return; }
   btn.classList.add("playing");
-  const res = await fetch("/api/tts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+  const st = window.getStack?.() || {};
+  const res = await fetch("/api/tts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, tts: st.tts, voice: st.voice }) });
   currentAudio = new Audio(URL.createObjectURL(await res.blob()));
   currentAudio.onended = () => { btn.classList.remove("playing"); currentAudio = null; };
   currentAudio.play();
@@ -329,6 +330,7 @@ function onLiveMessage(msg) {
 
 liveBtn.onclick = async () => {
   window.liveStartedAt = performance.now(); // comparison page clock (cost per minute)
+  window.setStackLocked?.(true); // model stack is fixed for the session (stack.js)
   normalBar.classList.add("hidden");
   liveBar.classList.remove("hidden");
   muted = false; setMuteIcon();
@@ -343,7 +345,7 @@ liveBtn.onclick = async () => {
   const node = new AudioWorkletNode(micCtx, "mic-processor");
   micCtx.createMediaStreamSource(micStream).connect(node);
 
-  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/live`);
+  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/live${window.stackQuery?.() || ""}`);
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
     if (!COMPARE) return;
@@ -496,6 +498,7 @@ endBtn.onclick = () => endLive();
 function endLive() {
   if (window.liveStartedAt) window.liveElapsedS = (performance.now() - window.liveStartedAt) / 1000;
   window.liveStartedAt = null; // clock stops, last value stays visible
+  window.setStackLocked?.(false);
   if (ws) { const w = ws; ws = null; w.onclose = null; w.close(); }
   stopPlayback();
   micStream?.getTracks().forEach((t) => t.stop());

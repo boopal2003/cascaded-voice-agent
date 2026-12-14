@@ -69,3 +69,11 @@ Log: `logs/sarvam-saaras-v4_groq-qwen3.8-27b_sarvam-bulbul-v4-flash.log` (the LL
 - ❌ **Tamil quality is bad** (user verdict): poor sentence framing, odd and wrong words (e.g. "மண்பாறை", "முற்களை"). Qwen 27B is weak at Tamil; Flash-Lite's Tamil was clearly better.
 - Cost: LLM ₹0.015–0.05 per turn at list price (₹0 on the free tier); TTS still the biggest part (₹0.18–0.23 per Tamil reply).
 - **Next:** keep Groq's speed for English, but fix Tamil (see options in the reply / next change).
+
+### Change 2: pick the model stack in the UI instead of `.env` (2026-11-14)
+- **Why:** switching approaches meant editing `.env` and restarting the server, which is slow when comparing and when showing the project to others.
+- **What:** both pages show dropdowns for **Approach** (presets 1c, 2, 3, 4) and **STT / LLM / TTS / Voice**. Options: STT Sarvam `saaras:v4` / `saaras:v3-realtime` / Gemini `gemini-3.5-transcribe-live`; LLM Gemini Flash-Lite, Groq Qwen 3.8 27B / gpt-oss-120b / gpt-oss-20b, Cerebras Qwen 3.8 27B / gpt-oss-120b; TTS Sarvam Bulbul v4-flash (6 voices) / Gemini 3.8 Flash-Lite TTS (6 voices). Providers without a key in `.env` are disabled.
+- **How:** the browser opens `WS /live?stt=…&llm=…&tts=…&voice=…`; the server builds a per-session `Stack` (`config.stack_from`, unknown values fall back to `.env`) and passes it to STT, LLM, TTS, cost and log naming. `GET /api/options` serves the choices. The selection is locked while live mode runs and remembered in the browser. `.env` values are now only the default selection.
+- **Check:** temp server: `/api/options` lists all models; a live socket with Sarvam STT + Groq + Gemini TTS (voice Puck) started on that stack, warmed up, and logged to `sarvam-saaras-v4_groq-qwen3.8-27b_flash-lite-tts.log`; `/api/chat` with Groq streamed a reply.
+
+**Result:** pending the user's test in the browser.

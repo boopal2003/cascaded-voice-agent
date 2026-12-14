@@ -7,8 +7,8 @@ from google.genai import types
 
 import json
 
-from config import (SARVAM_API_KEY, SARVAM_KEYTERMS, SARVAM_STT_MODE, STT_LIVE_MODEL, STT_MODEL,
-                    STT_PROVIDER, STT_SAMPLE_RATE, client)
+from config import (DEFAULT_STACK, SARVAM_API_KEY, SARVAM_KEYTERMS, SARVAM_STT_MODE, STT_MODEL,
+                    STT_SAMPLE_RATE, Stack, client)
 from usage import usage_of_gc
 
 log = logging.getLogger("stt")
@@ -120,14 +120,14 @@ class SarvamRealtimeSTT:
 
 
 @contextlib.asynccontextmanager
-async def live_connect():
-    """Live mode STT session for the provider set by STT_PROVIDER (gemini | sarvam)."""
-    if STT_PROVIDER == "sarvam":
+async def live_connect(stack: Stack = DEFAULT_STACK):
+    """Live mode STT session for the stack's STT provider (gemini | sarvam)."""
+    if stack.stt_provider == "sarvam":
         from sarvamai import AsyncSarvamAI
         sarvam = AsyncSarvamAI(api_subscription_key=SARVAM_API_KEY)
-        extra = {"keyterms": json.dumps(SARVAM_KEYTERMS)} if STT_LIVE_MODEL == "saaras:v4" and SARVAM_KEYTERMS else {}
+        extra = {"keyterms": json.dumps(SARVAM_KEYTERMS)} if stack.stt_model == "saaras:v4" and SARVAM_KEYTERMS else {}
         async with sarvam.speech_to_text_realtime_streaming.connect(
-            model=STT_LIVE_MODEL,
+            model=stack.stt_model,
             language_code="auto",
             mode=SARVAM_STT_MODE,
             stream_type="fast",
@@ -145,5 +145,5 @@ async def live_connect():
             response_modalities=["TEXT"],
             input_audio_transcription=types.AudioTranscriptionConfig(language_codes=[]),
         )
-        async with client.aio.live.connect(model=STT_LIVE_MODEL, config=config) as session:
+        async with client.aio.live.connect(model=stack.stt_model, config=config) as session:
             yield GeminiLiveSTT(session)

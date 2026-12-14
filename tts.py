@@ -9,24 +9,24 @@ import wave
 import websockets
 from google.genai import types
 
-from config import (SARVAM_API_KEY, SARVAM_TTS_SPEAKER, TTS_MODEL, TTS_PROVIDER, TTS_SAMPLE_RATE,
-                    TTS_VOICE, client)
+from config import DEFAULT_STACK, SARVAM_API_KEY, TTS_SAMPLE_RATE, Stack, client
 from usage import usage_of_gc
 
 log = logging.getLogger("tts")
 
 # ---------- Gemini (gemini-3.8-flash-lite-tts) ----------
 # generate_content_stream: ~0.95 s first audio vs ~4.6 s on the Interactions API (see docs, Change 5)
-_CONFIG = types.GenerateContentConfig(
-    response_modalities=["AUDIO"],
-    speech_config=types.SpeechConfig(voice_config=types.VoiceConfig(
-        prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=TTS_VOICE))),
-)
+def _gemini_config(voice: str):
+    return types.GenerateContentConfig(
+        response_modalities=["AUDIO"],
+        speech_config=types.SpeechConfig(voice_config=types.VoiceConfig(
+            prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice))),
+    )
 
 
-async def _gemini_speech(text: str, usage: dict | None = None):
+async def _gemini_speech(text: str, usage: dict | None, stack: Stack):
     async for r in await client.aio.models.generate_content_stream(
-            model=TTS_MODEL, contents=text, config=_CONFIG):
+            model=stack.tts_model, contents=text, config=_gemini_config(stack.tts_voice)):
         if usage is not None and r.usage_metadata:
             usage.update(usage_of_gc(r.usage_metadata))
         cand = r.candidates[0] if r.candidates else None
@@ -39,7 +39,7 @@ async def _gemini_speech(text: str, usage: dict | None = None):
 
 
 # ---------- Sarvam (bulbul:v4-flash over WebSocket) ----------
-SARVAM_TTS_URI = f"wss://api.sarvam.ai/text-to-speech/ws?model={TTS_MODEL}&send_completion_event=true"
+SARVAM_TTS_URI = "wss://api.sarvam.ai/text-to-speech/ws?model={model}&send_completion_event=true"
 
 # reply text script -> Sarvam language code (sets number / entity reading rules)
 _SCRIPTS = [((0x0B80, 0x0BFF), "ta-IN"), ((0x0900, 0x097F), "hi-IN"), ((0x0C00, 0x0C7F), "te-IN"),
@@ -57,16 +57,16 @@ def detect_lang(text: str) -> str:
     return max(counts, key=counts.get) if counts else "en-IN"
 
 
-async def _sarvam_connect():
-    return await websockets.connect(SARVAM_TTS_URI, additional_headers={"Api-Subscription-Key": SARVAM_API_KEY},
+async def _sarvam_connect(model: str):
+    return await websockets.connect(SARVAM_TTS_URI.format(model=model), additional_headers={"Api-Subscription-Key": SARVAM_API_KEY},
                                     max_size=None)
 
 
-async def _sarvam_config(ws, text: str):
+async def _sarvam_config(ws, text: str, stack: Stack):
     await ws.send(json.dumps({"type": "config", "data": {
-        "model": TTS_MODEL,
+        "model": stack.tts_model,
         "target_language_code": detect_lang(text),
-        "speaker": SARVAM_TTS_SPEAKER,
+        "speaker": stack.tts_voice,
         "pace": 1,
         "speech_sample_rate": str(TTS_SAMPLE_RATE),
         "output_audio_codec": "linear16",  # raw PCM16 mono 24 kHz, same as our player
@@ -77,12 +77,13 @@ class SarvamPool:
     """Keeps one connected Sarvam TTS socket ready (connecting takes ~0.5-0.7 s), so a reply never
     waits for the handshake. Each reply takes the ready socket and a replacement starts at once."""
 
-    def __init__(self):
+    def __init__(self, model: str):
+        self.model = model
         self._next: asyncio.Task | None = None
         self._ping: asyncio.Task | None = None
 
     def start(self):
-        self._next = asyncio.create_task(_sarvam_connect())
+        self._next = asyncio.create_task(_sarvam_connect(self.model))
         self._ping = asyncio.create_task(self._keepalive())
 
     async def _keepalive(self):
@@ -93,14 +94,14 @@ class SarvamPool:
                     await self._next.result().send(json.dumps({"type": "ping"}))
 
     async def take(self):
-        task, self._next = self._next, asyncio.create_task(_sarvam_connect())
+        task, self._next = self._next, asyncio.create_task(_sarvam_connect(self.model))
         try:
-            ws = await task if task else await _sarvam_connect()
+            ws = await task if task else await _sarvam_connect(self.model)
             if ws.state.name != "OPEN":
                 raise ConnectionError("stale socket")
             return ws
         except Exception:
-            return await _sarvam_connect()
+            return await _sarvam_connect(self.model)
 
     async def close(self):
         for t in (self._ping, self._next):
@@ -115,7 +116,8 @@ class SarvamPool:
 class GeminiTTSTurn:
     """One Gemini call per sentence, all in parallel (played in order by the caller)."""
 
-    def __init__(self):
+    def __init__(self, stack: Stack):
+        self.stack = stack
         self.tasks: list[asyncio.Task] = []
 
     def say(self, sentence: str, usage: dict, on_first=None) -> asyncio.Queue:
@@ -124,7 +126,7 @@ class GeminiTTSTurn:
         async def fill():
             first = True
             try:
-                async for chunk in _gemini_speech(sentence, usage):
+                async for chunk in _gemini_speech(sentence, usage, self.stack):
                     if first and on_first:
                         on_first()
                     first = False
@@ -146,8 +148,9 @@ class SarvamTTSTurn:
     """All sentences of one reply on one (pre-opened) socket: config once, then text + flush per
     sentence. Sarvam answers in order, one completion event per flush."""
 
-    def __init__(self, pool: SarvamPool):
+    def __init__(self, pool: SarvamPool, stack: Stack):
         self.pool = pool
+        self.stack = stack
         self.ws = None
         self.queues: list[asyncio.Queue] = []
         self.firsts: list = []
@@ -167,7 +170,7 @@ class SarvamTTSTurn:
             try:
                 if self.ws is None:
                     self.ws = await self.pool.take()
-                    await _sarvam_config(self.ws, sentence)
+                    await _sarvam_config(self.ws, sentence, self.stack)
                     self.reader = asyncio.create_task(self._read())
                 await self.ws.send(json.dumps({"type": "text", "data": {"text": sentence}}))
                 await self.ws.send(json.dumps({"type": "flush"}))
@@ -210,22 +213,22 @@ class SarvamTTSTurn:
                 await self.ws.close()
 
 
-def new_tts_turn(pool: SarvamPool | None):
-    return SarvamTTSTurn(pool) if TTS_PROVIDER == "sarvam" else GeminiTTSTurn()
+def new_tts_turn(stack: Stack, pool: SarvamPool | None):
+    return SarvamTTSTurn(pool, stack) if stack.tts_provider == "sarvam" else GeminiTTSTurn(stack)
 
 
 # ---------- one-shot helpers (speaker icon in normal chat, warm-up) ----------
-async def stream_speech(text: str, usage: dict | None = None):
+async def stream_speech(text: str, usage: dict | None = None, stack: Stack = DEFAULT_STACK):
     """Yield raw PCM16 mono 24 kHz chunks for `text` (one-shot)."""
-    if TTS_PROVIDER != "sarvam":
-        async for chunk in _gemini_speech(text, usage):
+    if stack.tts_provider != "sarvam":
+        async for chunk in _gemini_speech(text, usage, stack):
             yield chunk
         return
     if usage is not None:
         usage["chars"] = usage.get("chars", 0) + len(text)
-    ws = await _sarvam_connect()
+    ws = await _sarvam_connect(stack.tts_model)
     try:
-        await _sarvam_config(ws, text)
+        await _sarvam_config(ws, text, stack)
         await ws.send(json.dumps({"type": "text", "data": {"text": text}}))
         await ws.send(json.dumps({"type": "flush"}))
         async for raw in ws:
@@ -240,17 +243,17 @@ async def stream_speech(text: str, usage: dict | None = None):
         await ws.close()
 
 
-async def warmup(usage: dict | None = None):
+async def warmup(usage: dict | None = None, stack: Stack = DEFAULT_STACK):
     """Gemini: tiny synthesis so the connection is open. Sarvam: the session's SarvamPool pre-connects."""
-    if TTS_PROVIDER == "sarvam":
+    if stack.tts_provider == "sarvam":
         return
-    async for _ in _gemini_speech("Hi.", usage):
+    async for _ in _gemini_speech("Hi.", usage, stack):
         pass
 
 
-async def speech_wav(text: str, usage: dict | None = None) -> bytes:
+async def speech_wav(text: str, usage: dict | None = None, stack: Stack = DEFAULT_STACK) -> bytes:
     """Whole reply as a WAV file (speaker icon in normal chat)."""
-    pcm = b"".join([chunk async for chunk in stream_speech(text, usage)])
+    pcm = b"".join([chunk async for chunk in stream_speech(text, usage, stack)])
     buf = io.BytesIO()
     with wave.open(buf, "wb") as w:
         w.setnchannels(1)
