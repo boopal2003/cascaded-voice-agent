@@ -1,4 +1,5 @@
 import os
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -32,7 +33,7 @@ SARVAM_TTS_INR_PER_1K_CHARS = float(os.getenv("SARVAM_TTS_INR_PER_1K_CHARS", "1.
 TTS_MODEL = SARVAM_TTS_MODEL if TTS_PROVIDER == "sarvam" else "gemini-3.8-flash-lite-tts"
 LIVE_MODEL = "gemini-3.8-live"  # comparison page only
 
-# Comparison page (/comparision) only: run native Live side by side (muted). Off unless "true".
+# Comparison page (/comparison) only: run native Live side by side (muted). Off unless "true".
 COMPARE_LIVE_FULL = os.getenv("COMPARE_LIVE_FULL", "false").lower() == "true"    # gets all mic audio
 COMPARE_LIVE_GATED = os.getenv("COMPARE_LIVE_GATED", "false").lower() == "true"  # gets gated audio only
 
@@ -64,7 +65,6 @@ client = genai.Client(api_key=os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_A
 
 
 # ---------- model stack chosen per live session (UI dropdowns); .env above = the default selection ----------
-from dataclasses import dataclass, replace  # noqa: E402
 
 LLM_API_BASES = {"groq": "https://api.groq.com/openai/v1", "cerebras": "https://api.cerebras.ai/v1"}
 _KEYS = {"gemini": os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY"), "sarvam": SARVAM_API_KEY,

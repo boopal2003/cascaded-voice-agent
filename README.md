@@ -26,7 +26,7 @@ Browser mic ─▶ VAD gate ──PCM (only while speaking)──▶ STT (stream
 | 2 | **Sarvam `saaras:v3-realtime` → `saaras:v4` + keyterms, manual endpointing (Change 2)** → `gemini-3.5-flash-lite` → `gemini-3.8-flash-lite-tts` (1c with only the STT swapped) | ~3.0–3.6 s† (Change 3) | 1.3 s | ~0.8–1.0 s | **~₹0.49** | Tested ✅ current (most accurate in noise) | [docs](docs/Sarvam-saaras-v3-realtime_3.5-flash-lite_3.8-flash-lite-tts.md) |
 | 3 | Sarvam `saaras:v4` → `gemini-3.5-flash-lite` → **Sarvam `bulbul:v4-flash`** (approach 2 with only the TTS swapped) | **~2.5–2.8 s**† (up to 4.2 s when the LLM is slow) | 1.1–2.7 s | **~0.4 s** | ~₹0.31–0.54 (promo price) | Tested ✅ current (voice OK) | [docs](docs/Sarvam-saaras-v4_3.5-flash-lite_Sarvam-bulbul-v4-flash.md) |
 | 4 | Sarvam `saaras:v4` → **Groq `qwen/qwen3.8-27b`** (or Cerebras `qwen-3.8-27b`), thinking off → Sarvam `bulbul:v4-flash` (approach 3 with only the LLM swapped) | **~1.8–2.5 s**† | **0.25–0.49 s** (Groq) | ~0.3–0.7 s | ~₹0.52 (list price; ₹0 LLM on Groq free tier) | Tested ⚠️ English ≈ Live, **Tamil quality bad** | [docs](docs/Sarvam-saaras-v4_groq-qwen3.8-27b_Sarvam-bulbul-v4-flash.md) |
-| ref | `gemini-3.8-live` (native Live, measured on `/comparision`) | **~0.8–1.5 s**† | n/a | n/a | **~₹1.09** (full) / ~₹1.08 (gated) | Measured ✅ | [approach 2 doc](docs/Sarvam-saaras-v3-realtime_3.5-flash-lite_3.8-flash-lite-tts.md) |
+| ref | `gemini-3.8-live` (native Live, measured on `/comparison`) | **~0.8–1.5 s**† | n/a | n/a | **~₹1.09** (full) / ~₹1.08 (gated) | Measured ✅ | [approach 2 doc](docs/Sarvam-saaras-v3-realtime_3.5-flash-lite_3.8-flash-lite-tts.md) |
 
 \* First sound = time from the end of the user's speech (final transcript) until the bot's first audio.
 \** Time from sending text to TTS until its first audio chunk.
@@ -47,7 +47,7 @@ Browser mic ─▶ VAD gate ──PCM (only while speaking)──▶ STT (stream
   - **Remaining limit:** TTS first audio (1.0–1.7 s) is now the biggest delay and the biggest cost, followed by the LLM first token (1.1–1.3 s). **Next: approach 2 with a faster streaming TTS.**
 
 ## Comparison page: ours vs native Live (real numbers)
-`http://localhost:8000/comparision` is a split screen for testing. The normal page (`/`) never runs these extra sessions.
+`http://localhost:8000/comparison` is a split screen for testing. The normal page (`/`) never runs these extra sessions.
 - **Ours:** the only pipeline you hear.
 - **Gemini 3.8 Live · full:** native `gemini-3.8-live` fed **all** mic audio (normal Live usage). Muted, text only.
 - **Gemini 3.8 Live · gated:** the same model fed only the audio our VAD gate lets through. Muted, text only.
@@ -61,7 +61,7 @@ Browser mic ─▶ VAD gate ──PCM (only while speaking)──▶ STT (stream
 - **Use headphones:** otherwise the Live sessions hear our bot's voice. Answers will differ (different model and turn-taking), so compare cost and speed, not wording. A comparison run costs about 3× a normal test.
 
 ## Switching approaches
-**From the UI (no restart):** both pages (`/` and `/comparision`) have dropdowns for **Approach** (presets 1c / 2 / 3 / 4) and **STT / LLM / TTS / Voice**, so any mix can be picked. The choice is sent when live mode starts and stays fixed for that session (end live, change, start again). Normal chat and the speaker icon use the selected LLM / TTS too. Providers without an API key in `.env` show as disabled. Each combination still writes its own log in `logs/`, and costs use the selected models' prices.
+**From the UI (no restart):** both pages (`/` and `/comparison`) have dropdowns for **Approach** (presets 1c / 2 / 3 / 4) and **STT / LLM / TTS / Voice**, so any mix can be picked. The choice is sent when live mode starts and stays fixed for that session (end live, change, start again). Normal chat and the speaker icon use the selected LLM / TTS too. Providers without an API key in `.env` show as disabled. Each combination still writes its own log in `logs/`, and costs use the selected models' prices.
 
 **Defaults (`.env`, what the dropdowns start with):** `STT_PROVIDER=gemini|sarvam`, `LLM_PROVIDER=gemini|groq|cerebras` and `TTS_PROVIDER=gemini|sarvam`: approach 1 = gemini/gemini/gemini, approach 2 = sarvam/gemini/gemini, approach 3 = sarvam/gemini/sarvam (needs `SARVAM_API_KEY`), approach 4 = sarvam/groq (or cerebras)/sarvam (needs `GROQ_API_KEY` / `CEREBRAS_API_KEY`). Optional `LLM_MODEL` and `LLM_REASONING_EFFORT` override the defaults. Each combination writes its own log in `logs/`.
 
@@ -78,21 +78,25 @@ Browser mic ─▶ VAD gate ──PCM (only while speaking)──▶ STT (stream
 - Notes on quality (transcription errors, voice naturalness, interruptions)
 
 ## Run
+Requires Python 3.10+. Only a Gemini API key is required; Sarvam, Groq and Cerebras keys unlock the other approaches.
+
 ```bash
-cd live-recreation
-python -m venv venv && venv\Scripts\activate
+git clone https://github.com/boopal2003/cascaded-voice-agent.git
+cd cascaded-voice-agent
+python -m venv venv
+# Windows: venv\Scripts\activate    macOS/Linux: source venv/bin/activate
 pip install -r requirements.txt
-# .env -> GOOGLE_API_KEY=...   USD_INR=94.77
+cp .env.example .env    # then add your API keys (Windows: copy .env.example .env)
 uvicorn main:app --reload --port 8000
 ```
-Open http://localhost:8000.
+Open http://localhost:8000 (the mic needs `localhost` or https). Use headphones so the bot doesn't hear itself.
+
+Each session writes JSON-lines logs (latency, tokens, cost, transcripts) to `logs/`, which is git-ignored.
 
 ## Repo layout
 ```
 config.py  stt.py  llm.py  tts.py  pipeline.py  main.py  usage.py   backend (current approach)
 test-ui/                                                           test web UI
 docs/                                                              one write-up per approach
-logs/gemini-transcribe_flash-lite_flash-lite-tts.log               approach 1 (JSON lines)
-logs/sarvam-<model>_flash-lite_flash-lite-tts.log                  approach 2 (one file per Sarvam model)
-logs/gemini-3.8-live_full.log / gemini-3.8-live_gated.log         native Live, comparison page only
+logs/                                                              created at runtime, one JSON-lines file per STT/LLM/TTS combination (git-ignored)
 ```

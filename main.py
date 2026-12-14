@@ -96,10 +96,10 @@ async def live(ws: WebSocket):
     await handle_live(ws)
 
 
-@app.get("/comparision")
-async def comparision():
+@app.get("/comparison")
+async def comparison():
     """Split-screen test page: ours vs native Live (enable COMPARE_LIVE_* in .env)."""
-    return FileResponse(UI_DIR / "comparision.html")
+    return FileResponse(UI_DIR / "comparison.html")
 
 
 # Serve the test UI at /

@@ -66,7 +66,7 @@ Log: `logs/sarvam-saaras-v4_groq-qwen3.8-27b_sarvam-bulbul-v4-flash.log` (the LL
 
 - **Speed: LLM first token 0.25–0.49 s after the final transcript** (Flash-Lite: about 1.1–2.1 s). First sound **1.78–2.48 s** from voice end (approach 3: 2.45–4.2 s); Live in the same session 1.19–1.56 s. The user: "almost equal to Live".
 - **English quality matches Live** (M sand / P sand answer correct and natural).
-- ❌ **Tamil quality is bad** (user verdict): poor sentence framing, odd and wrong words (e.g. "மண்பாறை", "முற்களை"). Qwen 27B is weak at Tamil; Flash-Lite's Tamil was clearly better.
+- ❌ **Tamil quality is bad** (my verdict): poor sentence framing, odd and wrong words (e.g. "மண்பாறை", "முற்களை"). Qwen 27B is weak at Tamil; Flash-Lite's Tamil was clearly better.
 - Cost: LLM ₹0.015–0.05 per turn at list price (₹0 on the free tier); TTS still the biggest part (₹0.18–0.23 per Tamil reply).
 - **Next:** keep Groq's speed for English, but fix Tamil (see options in the reply / next change).
 
@@ -76,4 +76,4 @@ Log: `logs/sarvam-saaras-v4_groq-qwen3.8-27b_sarvam-bulbul-v4-flash.log` (the LL
 - **How:** the browser opens `WS /live?stt=…&llm=…&tts=…&voice=…`; the server builds a per-session `Stack` (`config.stack_from`, unknown values fall back to `.env`) and passes it to STT, LLM, TTS, cost and log naming. `GET /api/options` serves the choices. The selection is locked while live mode runs and remembered in the browser. `.env` values are now only the default selection.
 - **Check:** temp server: `/api/options` lists all models; a live socket with Sarvam STT + Groq + Gemini TTS (voice Puck) started on that stack, warmed up, and logged to `sarvam-saaras-v4_groq-qwen3.8-27b_flash-lite-tts.log`; `/api/chat` with Groq streamed a reply.
 
-**Result:** pending the user's test in the browser.
+**Result:** pending a browser test.

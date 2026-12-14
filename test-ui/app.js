@@ -404,7 +404,7 @@ function chunkDb(buf) {
   return 20 * Math.log10(Math.sqrt(sum / pcm.length) + 1e-9);
 }
 
-// comparison page (/comparision): ALL audio goes to the server (native Live "full" needs it);
+// comparison page (/comparison): ALL audio goes to the server (native Live "full" needs it);
 // the gate is applied server-side from speech_start/speech_end, with the same pre-roll
 const COMPARE = !!window.COMPARE || !!window.COMPARE_LIVE_FULL;
 

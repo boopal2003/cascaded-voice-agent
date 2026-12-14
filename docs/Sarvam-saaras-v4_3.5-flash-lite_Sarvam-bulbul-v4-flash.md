@@ -10,7 +10,7 @@ Approach 2 (Sarvam STT, Silero VAD gate, manual endpointing, warm-up, text synce
 ## Voice choice
 - Valid `bulbul:v4-flash` speakers (from the API's own error list): the **only Tamil voices are male** (`aravind_ta_ads`, `aravind_ta_suspense`, `gokul_ta_narration`, `vijay_ta_narration`). Female voices that cover several languages (Ritu, Simran, Ishita, Sanchita, Shalini, Roopa) cover English and Hindi (some also English-Hindi mix, Marathi or Bengali), **not Tamil**.
 - A female voice with `target_language_code=ta-IN` works (API accepts it, tested with `ritu_hi_conversation` and `simran_en_conversation`), but it sounds accented.
-- **Decision (user):** one female voice for every language, **`ritu_hi_conversation`**, accepted with the accent. We test latency and cost first, then decide.
+- **Decision:** one female voice for every language, **`ritu_hi_conversation`**, accepted with the accent. We test latency and cost first, then decide.
 
 ## Setup
 `.env`:
@@ -67,7 +67,7 @@ Log: `logs/sarvam-saaras-v4_flash-lite_sarvam-bulbul-v4-flash.log` (the log file
 
 **Result:** pending live test (comparison page, headphones).
 
-**Live test result for Change 1** (comparison page, 2 sessions; voice `ritu_hi_conversation`; the user's verdict: "voice is fine")
+**Live test result for Change 1** (comparison page, 2 sessions; voice `ritu_hi_conversation`; my verdict: "voice is fine")
 
 Session `c06d8bd2` (75 s, English, 3 turns):
 

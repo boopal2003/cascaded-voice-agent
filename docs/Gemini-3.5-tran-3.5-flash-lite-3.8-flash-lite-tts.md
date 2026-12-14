@@ -212,7 +212,7 @@ The browser console logs `[timing] first sound X ms after final transcript`.
 | All audio sent | 3,573 | 4,499 | ~14,900 |
 | Cost | ₹0.047 | ₹0.251 | |
 
-- Average first sound: **2,929 ms (about 3.2× faster than before)**. The user reported it "feels really fast".
+- Average first sound: **2,929 ms (about 3.2× faster than before)**. In my test it "feels really fast".
 - Session cost: ₹1.17 for 61 s (STT ₹0.87, turns ₹0.30), **about ₹1.15/min**. STT live is still about 75% of the cost.
 - The LLM still delivers its text in a few large chunks (turn 1: first token at 1,521 ms, done at 1,550 ms).
 - What remains is the LLM first token (about 1.5 s) plus TTS first audio (about 1.2–1.5 s). Native Live is still under 1 s.
@@ -303,7 +303,7 @@ Cost comparison for this same session (Live = estimate from Google's rates; bot 
 | Native Live, with the same gate | ₹0.16 | ₹1.36 | ₹1.52 | ₹1.17 |
 
 - The gate cut STT cost by about 74%. The pipeline is now about **46% cheaper than native Live as usually used** (no gate), and about **30% cheaper even if Live used the same gate**.
-- The user noticed no detection problems or added lag.
+- I noticed no detection problems or added lag.
 - Issue seen: turn 2 ("எந்த சவுண்ட் வந்து நான்") was a sentence cut by a mid-sentence pause (600 ms `hangoverMs`). The bot replied "your question wasn't complete", then the turn was interrupted by the rest of the sentence. Consider `hangoverMs` 800–900 ms if this happens often; it would add about 0.2–0.3 s to every turn.
 
 ### Change 9: Speculative LLM start + warm-up calls (2026-11-02)
@@ -356,7 +356,7 @@ Cost comparison for this same session (Live = estimate from Google's rates; bot 
 
 **Why**
 - Speculation gave 0 hits (Change 9 result): `transcribe-live` finals arrive as early as anything we could speculate on, and interims differ from the final.
-- The user noticed the voice starting 1–2 s after the text appeared. That's the TTS first-audio delay (1.2–1.7 s), made visible by the text appearing early. Showing text with the voice (as Live does) hides that gap. It doesn't make the voice itself any faster.
+- I noticed the voice starting 1–2 s after the text appeared. That's the TTS first-audio delay (1.2–1.7 s), made visible by the text appearing early. Showing text with the voice (as Live does) hides that gap. It doesn't make the voice itself any faster.
 
 **Result:** pending live test.
 
@@ -376,7 +376,7 @@ Cost comparison for this same session (Live = estimate from Google's rates; bot 
 ### Change 11: Smooth text animation synced to the voice start (2026-11-02)
 
 **What changed**
-- Feedback on Change 10: each sentence popped in suddenly when its audio started, which felt awkward. The user wanted the text to start with the first spoken word, then flow a bit faster than speech with a smooth animation (like Gemini / ChatGPT voice).
+- Feedback on Change 10: each sentence popped in suddenly when its audio started, which felt awkward. I wanted the text to start with the first spoken word, then flow a bit faster than speech with a smooth animation (like Gemini / ChatGPT voice).
 - `pipeline.py`: live mode sends `llm_delta` again (the per-sentence `say` message was removed).
 - `test-ui/app.js`:
   - The bot bubble shows **animated typing dots** until the voice starts.
@@ -386,7 +386,7 @@ Cost comparison for this same session (Live = estimate from Google's rates; bot 
   - If no audio arrives (e.g. a TTS error), the text is shown at `bot_end` anyway.
 - `test-ui/style.css`: each word fades in from a slight blur (`.w`, 0.45 s), and the typing dots bounce (`.dots`).
 
-**Also seen in this test:** the user's sentence "Okay, can you tell me the difference between … curtains blinds" was split into two turns by a mid-sentence pause. That's the same `hangoverMs` (600 ms) trade-off noted under Change 8.1.
+**Also seen in this test:** my sentence "Okay, can you tell me the difference between … curtains blinds" was split into two turns by a mid-sentence pause. That's the same `hangoverMs` (600 ms) trade-off noted under Change 8.1.
 
 **Result:** pending live test.
 
@@ -405,7 +405,7 @@ Cost comparison for this same session (Live = estimate from Google's rates; bot 
 | "Yeah, I'm thinking of buying one, but I want to reduce the c…" | speech_end | 515 | n/a (interrupted) | ₹0 |
 | "…test drive the cars" | final | 0 | 2,228 | ₹0.300 |
 
-- **Average first sound: 2,175 ms (best so far).** The user says it "feels just like Live, just 2–3 s".
+- **Average first sound: 2,175 ms (best so far).** To me it "feels just like Live, just 2–3 s".
 - **Session cost: ₹1.17 for 112 s, about ₹0.63/min (lowest so far).** `sent_ratio` 0.266 (6 segments).
 - Text animation (Change 11): no complaints.
 - Turn 3 was still split, but this time by **Gemini's server VAD** (it sent a final mid-sentence), not by our 900 ms client gate. A possible next tweak is raising the server-side silence duration (Live API `realtimeInputConfig.automaticActivityDetection`); not tried yet.
@@ -422,14 +422,14 @@ Cost comparison for this same session (Live = estimate from Google's rates; bot 
 
 Same conversation on native Live (estimate): **₹2.27** as usually used (mic always streaming), or **₹1.61** with the same gate trick. Ours is about 48% / 26% cheaper respectively. The interrupted turn reported no usage, so the real total is slightly higher.
 
-**Cost target set by the user:** **₹0.60–0.80 per 2-minute conversation** (now ₹1.19 to ₹1.28). That leaves headroom for large system prompts and context later.
+**Cost target I set:** **₹0.60–0.80 per 2-minute conversation** (now ₹1.19 to ₹1.28). That leaves headroom for large system prompts and context later.
 - TTS is 59% of the cost and doubles on 2027-01-01 (this session would become about ₹1.89), so it's the main lever. That points to a cheaper TTS in approach 2.
 - STT (36%) is next: a cheaper STT, or a tighter VAD gate.
 
 ### Change 13: Comparison page vs native Live (real cost) + per-pipeline log files (2026-11-03)
 
 **What changed**
-- **New page `/comparision`** (`test-ui/comparision.html`, `compare.js`, `compare.css`): our app on the left (the only one heard), plus up to two **muted** native `gemini-3.8-live` columns showing transcripts, per-turn stats and totals.
+- **New page `/comparison`** (`test-ui/comparison.html`, `compare.js`, `compare.css`): our app on the left (the only one heard), plus up to two **muted** native `gemini-3.8-live` columns showing transcripts, per-turn stats and totals.
   - `live_full`: gets **all** mic audio (normal Live usage).
   - `live_gated`: gets only the audio our VAD gate passes (same as our STT).
   - Enabled only by `.env` `COMPARE_LIVE_FULL=true` / `COMPARE_LIVE_GATED=true` (default off). The normal page `/` never starts them.
@@ -441,7 +441,7 @@ Same conversation on native Live (estimate): **₹2.27** as usually used (mic al
 - **Logs split per pipeline:** `logs/usage.log` was renamed to `logs/gemini-transcribe_flash-lite_flash-lite-tts.log` (ours); new `logs/gemini-3.8-live_full.log` and `logs/gemini-3.8-live_gated.log`.
 
 **Why**
-- The earlier Live costs were estimates. The user wanted real numbers from the same conversation, side by side, to settle the comparison.
+- The earlier Live costs were estimates. I wanted real numbers from the same conversation, side by side, to settle the comparison.
 
 **Probe before building** (2 text turns on `gemini-3.8-live`):
 - One `usage_metadata` per turn.
@@ -452,7 +452,7 @@ Same conversation on native Live (estimate): **₹2.27** as usually used (mic al
 **Result:** pending live test (use headphones).
 
 ### Change 14: Comparison page, listen switch (2026-11-03)
-- First test of Change 13: working as intended, per the user.
+- First test of Change 13: working as intended.
 - **What changed:** a 🔊 button on each column (`.listen-btn`) works like a radio button, so exactly one pipeline is audible (default **Ours**).
   - Browser → server: `{"type": "listen", "pipeline": "ours" | "live_full" | "live_gated"}`. The server sends audio only from the selected pipeline: ours via its player, Live via `live_compare.py`, which now forwards its PCM16 24 kHz output.
   - Switching stops current playback immediately (`stopAudio()`, now separate from `stopPlayback()`, which also stops our text reveal).
@@ -465,4 +465,4 @@ Same conversation on native Live (estimate): **₹2.27** as usually used (mic al
 **First comparison test (Changes 13–14)** (session `6394b986`, about 55 s, **on speakers, not headphones**)
 - All three pipelines ran and logged real numbers. Native Live first audio was 1.2–1.5 s from voice end; Live per-turn cost was ₹0.23 then ₹0.40–0.41, growing with context as expected.
 - **Not a fair result:** on speakers, the mic picked up the bot audio, so the gate stayed open (`sent_ratio` 0.95 for ours and `live_gated`). Our STT cost ₹0.76 (session total ₹1.10 vs Live ₹0.63–0.65).
-- **Listen switch:** no sound when switching to a Live column. The likely cause is the same echo: our STT transcribes the Live voice from the speakers → interim → client barge-in stops playback. Not debugged further, by the user's choice. **Re-test with headphones** for a fair cost comparison.
+- **Listen switch:** no sound when switching to a Live column. The likely cause is the same echo: our STT transcribes the Live voice from the speakers → interim → client barge-in stops playback. Not debugged further for now. **Re-test with headphones** for a fair cost comparison.

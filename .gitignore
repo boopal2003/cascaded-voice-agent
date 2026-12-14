@@ -12,3 +12,6 @@ __pycache__/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Local test logs (JSON lines, contain conversation transcripts)
+logs/
